@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="cs">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#07060b" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>Princ Bajaja</title>
+    <style>
+      html, body {
+        margin: 0;
+        height: 100%;
+        background: #07060b;
+        color: #efe6cf;
+        font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+        overflow: hidden;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        padding: env(safe-area-inset-top) 8px env(safe-area-inset-bottom);
+        box-sizing: border-box;
+        -webkit-user-select: none;
+        user-select: none;
+        -webkit-touch-callout: none;
+        touch-action: none;
+      }
+      #screen {
+        display: block;
+        background: #000;
+        image-rendering: auto;
+        box-shadow: 0 0 0 1px #2a2418, 0 10px 40px rgba(0, 0, 0, 0.6);
+      }
+      #help {
+        font-size: 13px;
+        color: #8f8672;
+        text-align: center;
+        line-height: 1.5;
+        max-width: 760px;
+      }
+      #help kbd {
+        font: inherit;
+        color: #efe6cf;
+        background: #1c1913;
+        border: 1px solid #3a3326;
+        border-radius: 4px;
+        padding: 0 5px;
+      }
+      #touch {
+        display: none;
+        width: 100%;
+        max-width: 760px;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+      }
+      body.touch #touch { display: flex; }
+      body.touch #help { display: none; }
+      .pad {
+        display: grid;
+        grid-template-columns: repeat(3, 58px);
+        grid-template-rows: repeat(2, 52px);
+        gap: 6px;
+      }
+      .tb {
+        border: 1px solid #3a3326;
+        background: #16130e;
+        color: #efe6cf;
+        border-radius: 12px;
+        font-size: 22px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        touch-action: none;
+      }
+      .tb.on { background: #3a3020; border-color: #c9a23a; }
+      #t-up { grid-column: 2; grid-row: 1; }
+      #t-left { grid-column: 1; grid-row: 2; }
+      #t-down { grid-column: 2; grid-row: 2; }
+      #t-right { grid-column: 3; grid-row: 2; }
+      .right { display: flex; gap: 10px; align-items: center; }
+      #t-act { width: 84px; height: 84px; border-radius: 50%; font-size: 30px; }
+      #t-menu { width: 52px; height: 52px; font-size: 18px; }
+    </style>
+  </head>
+  <body>
+    <canvas id="screen" width="640" height="410"></canvas>
+    <div id="touch">
+      <div class="pad">
+        <div class="tb" id="t-up" data-k="up">▲</div>
+        <div class="tb" id="t-left" data-k="left">◀</div>
+        <div class="tb" id="t-down" data-k="down">▼</div>
+        <div class="tb" id="t-right" data-k="right">▶</div>
+      </div>
+      <div class="right">
+        <div class="tb" id="t-menu" data-k="menu">❚❚</div>
+        <div class="tb" id="t-act" data-k="act">⚔</div>
+      </div>
+    </div>
+    <div id="help">
+      <kbd>←</kbd> <kbd>→</kbd> běh · <kbd>↑</kbd> skok / výšvih / vstup do dveří · <kbd>↓</kbd> přikrčení, sebrání, slezení ·
+      <kbd>↑</kbd> + směr skok vpřed · <kbd>Shift</kbd> opatrný krok, chycení římsy, úder ·
+      v souboji <kbd>↑</kbd> kryt, <kbd>↓</kbd> schovat meč · <kbd>Esc</kbd> pauza · <kbd>R</kbd> znovu úroveň · <kbd>M</kbd> zvuk
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
