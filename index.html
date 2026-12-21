@@ -31,7 +31,7 @@
       #screen {
         display: block;
         background: #000;
-        image-rendering: auto;
+        
         box-shadow: 0 0 0 1px #2a2418, 0 10px 40px rgba(0, 0, 0, 0.6);
       }
       #help {
@@ -61,7 +61,7 @@
       body.touch #help { display: none; }
       .pad {
         display: grid;
-        grid-template-columns: repeat(3, 58px);
+        grid-template-columns: repeat(3, min(15vw, 58px));
         grid-template-rows: repeat(2, 52px);
         gap: 6px;
       }
@@ -81,9 +81,22 @@
       #t-left { grid-column: 1; grid-row: 2; }
       #t-down { grid-column: 2; grid-row: 2; }
       #t-right { grid-column: 3; grid-row: 2; }
-      .right { display: flex; gap: 10px; align-items: center; }
-      #t-act { width: 84px; height: 84px; border-radius: 50%; font-size: 30px; }
-      #t-menu { width: 52px; height: 52px; font-size: 18px; }
+      .right { display: grid; grid-template-columns: repeat(2, min(20vw, 80px)); gap: 8px; justify-items: end; }
+      #t-act, #t-jump { width: 100%; aspect-ratio: 1; border-radius: 50%; font-size: 28px; }
+      #t-jump { flex-direction: column; font-size: 24px; line-height: 1; }
+      #t-jump small { font-size: 11px; margin-top: 3px; color: #b9ad90; }
+      #t-menu { grid-column: 2; width: 48px; height: 38px; font-size: 14px; }
+      /* telefon naležato: ovládání po stranách obrazu */
+      @media (orientation: landscape) and (max-height: 520px) {
+        body.touch #touch {
+          position: fixed; inset: auto 0 0; width: auto; max-width: none; align-items: flex-end;
+          padding: 0 max(8px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+          pointer-events: none;
+        }
+        .tb { pointer-events: auto; }
+        .pad { grid-template-columns: repeat(3, 46px); grid-template-rows: repeat(2, 50px); gap: 4px; }
+        .right { grid-template-columns: repeat(2, 68px); gap: 6px; }
+      }
     </style>
   </head>
   <body>
@@ -97,7 +110,8 @@
       </div>
       <div class="right">
         <div class="tb" id="t-menu" data-k="menu">❚❚</div>
-        <div class="tb" id="t-act" data-k="act">⚔</div>
+        <div class="tb" id="t-act" data-k="act" role="button" aria-label="Úder">⚔</div>
+        <div class="tb" id="t-jump" data-k="up" role="button" aria-label="Skok">⤴<small>skok</small></div>
       </div>
     </div>
     <div id="help">

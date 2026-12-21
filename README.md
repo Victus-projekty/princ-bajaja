@@ -4,8 +4,9 @@ Filmová plošinovka v prohlížeči podle pohádky Boženy Němcové o princi B
 Hra je vlastní: levely, grafika, zvuky i kód vznikly nově, z žádné existující hry se nic nepřebírá.
 
 Princ Bajaja sestupuje do dračího hradu a má hodinu na to, aby osvobodil princeznu.
-Čeká ho 10 úrovní: hradní sklepení, vězení, studny, zbrojnice, zámecké zahrady, věž,
-katakomby, rytířský sál, dračí sluje a nakonec tříhlavý drak.
+Čeká ho 15 úrovní: hradní sklepení, vězení, hladomorna, studny, zbrojnice, rozbořený most,
+zámecké zahrady, věž, hodinová věž, katakomby, rytířský sál, klenotnice, dračí sluje,
+žhavá propast a nakonec tříhlavý drak.
 
 ## Ovládání
 
@@ -18,7 +19,7 @@ katakomby, rytířský sál, dračí sluje a nakonec tříhlavý drak.
 | Shift / mezerník | opatrný krok, chycení římsy ve skoku, úder mečem |
 | Esc · R · M | pauza · znovu úroveň · zvuk |
 
-Na dotykových zařízeních se zobrazí tlačítka.
+Na dotykových zařízeních se zobrazí tlačítka: vlevo směry, vpravo úder a vedle něj skok (v souboji kryt).
 
 ## Vývoj
 
@@ -26,7 +27,8 @@ Na dotykových zařízeních se zobrazí tlačítka.
 npm install
 npm run dev            # vývojový server
 npm run build          # produkční sestavení do dist/
-npm run check-levels   # ověří, že jsou všechny úrovně průchozí
+npm run check-levels   # ověří, že jsou všechny úrovně průchozí (rychlý zjednodušený model)
+npm run play-levels    # robot projde úrovně přímo v herním jádru (pár minut)
 ```
 
 Ladění: `?uroven=5` v adrese spustí rovnou pátou úroveň. V konzoli je `bajaja.sim(['right','up'], 30)`,

@@ -4,12 +4,17 @@ import { jingle, play, toggleMute, unlockAudio, isMuted } from './audio';
 import { FY, TH, World, type Actor, type Carry, type Input } from './game';
 import { LEVELS } from './levels';
 import { HUD_H, Renderer, VIEW_H, VIEW_W } from './render';
-import { drawFigure, PLAYER_COLORS, basePose } from './figure';
+import { BAJAJA, drawFigure, standing } from './figure';
 
+const W = VIEW_W;
+const H = VIEW_H + HUD_H;
+let view = 1;
 const canvas = document.getElementById('screen') as HTMLCanvasElement;
 const R = new Renderer(canvas);
 const ctx = R.context;
 
+const STEP = 1000 / 60;
+let acc = 0;
 const TOTAL_TIME = 60 * 60 * 60; // 60 minut v snímcích
 const SAVE_KEY = 'bajaja.save';
 
@@ -61,15 +66,14 @@ document.querySelectorAll<HTMLElement>('.tb').forEach((el) => {
     unlockAudio();
     el.classList.add('on');
     if (k === 'menu') menuPressed = true;
-    else {
-      setKey(k as keyof Input, true);
-      if (k === 'act' || k === 'up') confirmPressed = screen !== 'play';
-    }
+    else if (screen !== 'play' && (k === 'act' || el.id === 't-jump')) confirmPressed = true;
+    else setKey(k as keyof Input, true);
   };
   const off = (e: Event) => {
     e.preventDefault();
     el.classList.remove('on');
-    if (k !== 'menu') setKey(k as keyof Input, false);
+    // šipka nahoru a tlačítko skoku ovládají totéž: pustit až s posledním prstem
+    if (k !== 'menu' && !document.querySelector(`.tb.on[data-k="${k}"]`)) setKey(k as keyof Input, false);
   };
   el.addEventListener('pointerdown', on);
   el.addEventListener('pointerup', off);
@@ -84,12 +88,19 @@ canvas.addEventListener('pointerdown', () => {
 // ── přizpůsobení velikosti ─────────────────────────────────────
 function fit() {
   const touch = document.body.classList.contains('touch');
-  const helpH = touch ? 130 : 60;
-  const maxW = window.innerWidth - 16;
+  const side = touch && window.innerWidth > window.innerHeight && window.innerHeight <= 520;
+  const helpH = side ? 0 : touch ? 145 : 60;
+  const maxW = window.innerWidth - (side ? 324 : 16);
   const maxH = window.innerHeight - helpH - 16;
-  const scale = Math.max(0.4, Math.min(maxW / canvas.width, maxH / canvas.height));
-  canvas.style.width = `${Math.floor(canvas.width * scale)}px`;
-  canvas.style.height = `${Math.floor(canvas.height * scale)}px`;
+  const scale = Math.max(0.4, Math.min(maxW / W, maxH / H));
+  const cw = Math.floor(W * scale), ch = Math.floor(H * scale);
+  canvas.style.width = `${cw}px`;
+  canvas.style.height = `${ch}px`;
+  // plátno v rozlišení displeje, kreslí se ale pořád v herních bodech
+  view = Math.min(3, scale * Math.min(window.devicePixelRatio || 1, 2));
+  canvas.width = Math.round(W * view);
+  canvas.height = Math.round(H * view);
+  R.setScale(view);
 }
 window.addEventListener('resize', fit);
 fit();
@@ -110,16 +121,22 @@ let msg: { text: string; t: number } | null = null;
 let lastMinuteShown = 60;
 let deaths = 0;
 
-interface Save { level: number; time: number; maxHp: number; sword: boolean }
+/** Pořadí úrovní ve verzi s deseti úrovněmi – pro převod starších uložených her. */
+const OLD_ORDER = [0, 1, 3, 4, 6, 7, 9, 10, 12, 14];
+
+interface Save { v?: number; level: number; time: number; maxHp: number; sword: boolean }
 function loadSave(): Save | null {
   try {
     const s = JSON.parse(localStorage.getItem(SAVE_KEY) ?? 'null') as Save | null;
-    if (s && typeof s.level === 'number' && s.level < LEVELS.length) return s;
+    if (s && typeof s.level === 'number') {
+      if (!s.v) s.level = OLD_ORDER[s.level] ?? 0;
+      if (s.level >= 0 && s.level < LEVELS.length) return s;
+    }
   } catch { /* poškozené uložení */ }
   return null;
 }
 function writeSave() {
-  const s: Save = { level: levelIndex, time: timeLeft, maxHp: levelCarry.maxHp, sword: levelCarry.sword };
+  const s: Save = { v: 2, level: levelIndex, time: timeLeft, maxHp: levelCarry.maxHp, sword: levelCarry.sword };
   localStorage.setItem(SAVE_KEY, JSON.stringify(s));
 }
 
@@ -245,6 +262,7 @@ function update() {
         break;
       }
       w.update(held, pressed);
+      R.tick(w, w.events);
       for (const s of w.events) play(s);
       w.events.length = 0;
       const p = w.player;
@@ -305,23 +323,23 @@ function wrap(text: string, x: number, y: number, maxW: number, lh: number) {
 }
 
 function backdrop() {
-  const g = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  const g = ctx.createLinearGradient(0, 0, 0, H);
   g.addColorStop(0, '#0b1124');
   g.addColorStop(0.7, '#1b1420');
   g.addColorStop(1, '#2a1712');
   ctx.fillStyle = g;
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillRect(0, 0, W, H);
   // hvězdy
   for (let i = 0; i < 70; i++) {
-    const x = (i * 97.3) % canvas.width;
-    const y = (i * 53.7) % (canvas.height * 0.6);
+    const x = (i * 97.3) % W;
+    const y = (i * 53.7) % (H * 0.6);
     ctx.fillStyle = `rgba(255,250,220,${0.25 + ((i * 7) % 10) / 15 + Math.sin(screenT / 30 + i) * 0.1})`;
     ctx.fillRect(x, y, 1.5, 1.5);
   }
   // silueta hradu
   ctx.fillStyle = '#05040a';
-  const base = canvas.height - 70;
-  ctx.fillRect(0, base, canvas.width, 70);
+  const base = H - 70;
+  ctx.fillRect(0, base, W, 70);
   const towers: [number, number, number][] = [[60, 110, 46], [170, 70, 34], [420, 150, 56], [520, 90, 40], [600, 60, 30]];
   for (const [x, h, w] of towers) {
     ctx.fillRect(x - w / 2, base - h, w, h);
@@ -359,10 +377,7 @@ function drawTitle() {
   ctx.font = `13px ui-sans-serif, system-ui, sans-serif`;
   ctx.fillText(`Enter nebo mezerník – start  ·  M – zvuk ${isMuted() ? 'vypnutý' : 'zapnutý'}`, VIEW_W / 2, 284);
   // princ na hradbě
-  drawFigure(ctx, {
-    x: 565, y: canvas.height - 70, dir: -1, anchor: 'feet', colors: PLAYER_COLORS,
-    pose: { ...basePose(), shF: 0.3 + Math.sin(screenT / 40) * 0.05 },
-  });
+  drawFigure(ctx, standing(565, H - 70, -1, screenT), BAJAJA);
 }
 
 function drawStory() {
@@ -432,7 +447,7 @@ function camera(w: World): [number, number] {
 function drawPlay(dim = false) {
   const w = world!;
   const [rx, cy] = camera(w);
-  R.draw(w, rx, cy);
+  R.draw(w, rx, cy, screen === 'play' ? acc / STEP : 1);
   let text = msg?.text ?? null;
   const p = w.player;
   if (p.st === 'door') {
@@ -446,7 +461,7 @@ function drawPlay(dim = false) {
   R.hud(w, timeLeft, text, enemyInFight(w));
   if (dim) {
     ctx.fillStyle = 'rgba(0,0,0,0.6)';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillRect(0, 0, W, H);
     ctx.textAlign = 'center';
     ctx.fillStyle = '#efe6cf';
     ctx.font = `700 32px ${FONT}`;
@@ -489,7 +504,8 @@ function drawEnd(win: boolean) {
 
 function render() {
   ctx.save();
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.setTransform(view, 0, 0, view, 0, 0);
+  ctx.clearRect(0, 0, W, H);
   switch (screen) {
     case 'title': drawTitle(); break;
     case 'story': drawStory(); break;
@@ -503,10 +519,14 @@ function render() {
 }
 
 // ── smyčka s pevným krokem ──────────────────────────────────────
-const STEP = 1000 / 60;
-let acc = 0;
 let last = performance.now();
+let frozen = false; // ladění: zastaví smyčku
 function frame(now: number) {
+  if (frozen) {
+    last = now;
+    requestAnimationFrame(frame);
+    return;
+  }
   acc += Math.min(250, now - last);
   last = now;
   while (acc >= STEP) {
@@ -529,9 +549,10 @@ function sim(keys: (keyof Input)[], frames: number): string {
     const pr: Input = { left: false, right: false, up: false, down: false, act: false };
     if (i === 0) for (const k of keys) pr[k] = true;
     w.update(inp, pr);
+    R.tick(w, w.events);
     w.events.length = 0;
   }
   const p = w.player;
   return `${p.st} x=${Math.round(p.x)} col=${Math.floor(p.x / 64)} row=${p.row} hp=${p.hp}/${p.maxHp}`;
 }
-(window as unknown as { bajaja: unknown }).bajaja = { get world() { return world; }, startLevel, sim, HUD_H };
+(window as unknown as { bajaja: unknown }).bajaja = { get world() { return world; }, startLevel, sim, render, get view() { return view; }, get camY() { return camY; }, set frozen(v: boolean) { frozen = v; } };

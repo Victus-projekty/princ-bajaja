@@ -3,7 +3,7 @@
 // Model světa: každé políčko 64 × 128 px má podlahu u spodního okraje.
 // Postava stojí vždy „v políčku“ na jeho podlaze; zeď (#) je plný blok.
 
-import { LEVELS, parseRows, type GuardDef, type GuardKind, type LevelDef } from './levels';
+import { LEVELS, parseRows, type GuardDef, type GuardKind, type LevelDef } from './levels.ts';
 
 export const TW = 64;
 export const TH = 128;
@@ -27,7 +27,7 @@ export interface Input {
 }
 
 export type State =
-  | 'stand' | 'run' | 'turn' | 'step' | 'sjump' | 'jump' | 'fall' | 'land'
+  | 'stand' | 'run' | 'skid' | 'turn' | 'step' | 'sjump' | 'jump' | 'fall' | 'land'
   | 'jumpUp' | 'hang' | 'climb' | 'climbDown' | 'crouch' | 'drink' | 'dead' | 'door'
   | 'draw' | 'fight' | 'fstep' | 'strike' | 'block' | 'hurt' | 'recoil' | 'idle';
 
@@ -265,7 +265,9 @@ export class World {
 
   private checkSupport(a: Actor): boolean {
     if (!this.support(colOf(a.x), a.row)) {
-      this.startFall(a, a.vx * 0.6 || a.dir * 0.6);
+      const running = a.st === 'run' && Math.abs(a.vx) > 2.2;
+      this.startFall(a, a.vx * 0.7 || a.dir * 0.6);
+      a.aux = running ? 2 : 0;
       return false;
     }
     return true;
@@ -357,7 +359,7 @@ export class World {
     } else {
       this.ev('land');
       a.landDur = wasJump ? 6 : 8;
-      a.vx *= 0.5;
+      a.vx = Math.sign(a.vx) * Math.min(3.4, Math.abs(a.vx) * 0.6);
     }
   }
 
@@ -407,7 +409,7 @@ export class World {
     const c = colOf(p.x);
 
     // automatické tasení meče
-    if (p.sword && p.noDraw === 0 && ['stand', 'run', 'step', 'turn'].includes(p.st)) {
+    if (p.sword && p.noDraw === 0 && ['stand', 'run', 'skid', 'step', 'turn'].includes(p.st)) {
       const e = this.nearestEnemy(p, TW * 3.2);
       if (e && (e.alert || Math.abs(e.x - p.x) < TW * 2.2)) {
         p.dir = e.x > p.x ? 1 : -1;
@@ -451,7 +453,7 @@ export class World {
           if (inp.act) { this.startStep(p); return; }
           p.st = 'run';
           p.t = 0;
-          p.vx = p.dir * 1.2;
+          p.vx = p.dir * 1.2; p.aux = 0;
         }
         break;
       }
@@ -461,36 +463,39 @@ export class World {
           p.st = 'stand';
           p.t = 0;
           const held = p.dir > 0 ? inp.right : inp.left;
-          if (held && !inp.act && !inp.up) { p.st = 'run'; p.vx = p.dir * 1.2; }
+          if (held && !inp.act && !inp.up) { p.st = 'run'; p.vx = p.dir * 1.2; p.aux = 0; }
         }
         break;
       }
       case 'run': {
         const speed = Math.abs(p.vx);
-        if ((pr.up || inp.up) && fwdHeld) {
-          p.fallStartRow = p.row;
+        if (((pr.up || inp.up) && fwdHeld) || p.aux === 1) {
           if (speed > 2.2) {
-            p.st = 'jump';
-            p.t = 0;
-            p.vx = p.dir * 6;
-            p.vy = -7.5;
-            this.ev('jump');
+            // stisk kousek před hranou: doběhne na kraj a odrazí se až tam
+            const gap = this.edgeAhead(p);
+            if (gap > 9 && gap < 34) p.aux = 1;
+            else {
+              this.leap(p);
+              return;
+            }
           } else {
             p.st = 'sjump';
             p.t = 0;
             p.vx = 0;
+            return;
           }
-          return;
         }
         if (backHeld) {
-          p.vx = 0;
-          p.st = 'turn';
+          // otočka v běhu: nejdřív zabrzdit
+          p.st = speed > 1.8 ? 'skid' : 'turn';
+          if (p.st === 'turn') p.vx = 0;
           p.t = 0;
           return;
         }
         if (fwdHeld) p.vx = p.dir * Math.min(3.6, speed + 0.22);
         else {
-          const ns = Math.max(0, speed - 0.5);
+          if (speed > 2.6) { p.st = 'skid'; p.t = 0; break; }
+          const ns = Math.max(0, speed - 0.4);
           p.vx = p.dir * ns;
           if (ns === 0) { p.st = 'stand'; p.t = 0; break; }
         }
@@ -505,6 +510,20 @@ export class World {
         if (isDead(p)) return;
         this.touchLoose(colOf(p.x), p.row);
         this.checkSupport(p);
+        break;
+      }
+      case 'skid': {
+        // dobrzdění po podrážkách; při držení opačného směru následuje otočka
+        const ns = Math.max(0, Math.abs(p.vx) - 0.42);
+        p.vx = p.dir * ns;
+        if ((pr.up || inp.up) && fwdHeld && ns > 1.5) { this.leap(p); return; }
+        if (!this.moveH(p, p.vx)) p.vx = 0;
+        if (ns > 1.6) this.spikeCheck(p, false);
+        if (isDead(p)) return;
+        this.touchLoose(colOf(p.x), p.row);
+        if (!this.checkSupport(p)) break;
+        if (fwdHeld && !inp.act && p.t > 2) { p.st = 'run'; p.t = 0; p.aux = 0; break; }
+        if (p.vx === 0) { p.st = backHeld ? 'turn' : 'stand'; p.t = 0; }
         break;
       }
       case 'step': {
@@ -535,12 +554,19 @@ export class World {
       }
       case 'jump':
       case 'fall':
+        // krátká shovívavost: odraz jde stisknout i těsně za hranou
+        if (p.st === 'fall' && p.aux === 2 && p.t <= 6 && pr.up && fwdHeld) {
+          p.row = p.fallStartRow;
+          p.y = FY(p.row);
+          this.leap(p);
+          return;
+        }
         this.airborne(p, inp.up || inp.act);
         break;
       case 'land': {
         if (p.vx) {
           this.moveH(p, p.vx);
-          p.vx *= 0.8;
+          if (!fwdHeld || p.landDur > 8) p.vx *= 0.8;
           if (Math.abs(p.vx) < 0.2) p.vx = 0;
           this.checkSupport(p);
           if (p.st !== 'land') break;
@@ -548,7 +574,7 @@ export class World {
         if (p.t >= p.landDur) {
           p.st = 'stand';
           p.t = 0;
-          if (fwdHeld && p.landDur <= 8) { p.st = 'run'; p.vx = p.dir * 3; }
+          if (fwdHeld && p.landDur <= 8) { p.st = 'run'; p.aux = 0; p.vx = p.dir * Math.max(2.4, Math.abs(p.vx)); }
         }
         break;
       }
@@ -596,7 +622,7 @@ export class World {
         break;
       }
       case 'climb': {
-        if (p.t >= 34) {
+        if (p.t >= 38) {
           const edgeX = p.dir > 0 ? p.hangC * TW : (p.hangC + 1) * TW;
           p.x = edgeX + p.dir * 18;
           p.y = FY(p.hangR);
@@ -608,7 +634,7 @@ export class World {
         break;
       }
       case 'climbDown': {
-        if (p.t >= 26) {
+        if (p.t >= 32) {
           p.st = 'hang';
           p.t = 0;
         }
@@ -619,6 +645,7 @@ export class World {
         if (isItem(it) && p.t === 18) {
           p.st = 'drink';
           p.t = 0;
+          p.aux = 0;
           break;
         }
         if (!inp.down && p.t > 16) {
@@ -629,7 +656,7 @@ export class World {
       }
       case 'drink': {
         if (p.t === 20) this.pickItem(p);
-        if (p.t >= 50) { p.st = 'stand'; p.t = 0; }
+        if (p.t >= 56) { p.st = 'stand'; p.t = 0; }
         break;
       }
       case 'door': {
@@ -680,6 +707,25 @@ export class World {
         p.st = 'stand';
         break;
     }
+  }
+
+  /** Vzdálenost k okraji podlahy ve směru pohledu (jen v nejbližším políčku). */
+  private edgeAhead(p: Actor): number {
+    const c = colOf(p.x);
+    const n = c + p.dir;
+    if (this.support(n, p.row) || this.isWall(n, p.row)) return Infinity;
+    return ((p.dir > 0 ? (c + 1) * TW : c * TW) - p.x) * p.dir;
+  }
+
+  /** Dlouhý skok z rozběhu. */
+  private leap(p: Actor) {
+    p.fallStartRow = p.row;
+    p.st = 'jump';
+    p.t = 0;
+    p.aux = 0;
+    p.vx = p.dir * 6;
+    p.vy = -7.5;
+    this.ev('jump');
   }
 
   private startStep(p: Actor) {
@@ -903,6 +949,7 @@ export class World {
     const c = colOf(p.x);
     const it = this.tile(c, p.row);
     if (!isItem(it)) return;
+    p.aux = it.charCodeAt(0); // co drží v ruce (pro kresbu)
     this.tiles[p.row][c] = '_';
     if (it === '+') {
       p.hp = Math.min(p.maxHp, p.hp + 1);

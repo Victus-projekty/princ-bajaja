@@ -1,691 +1,1170 @@
-// Kreslení místnosti, pastí, postav a stavového řádku.
+// Kreslení místností, pastí, světla, částic a stavového řádku.
+// Souřadnice jsou v herních bodech (640 × 410); plátno má skutečné rozlišení displeje.
 
-import { FY, ROOM_H, ROOM_W, TH, TW, colOf, isItem, type Actor, type World } from './game';
+import { FY, ROOM_H, ROOM_W, TH, TW, isItem, type Actor, type Sfx, type World } from './game';
 import type { Theme } from './levels';
-import {
-  CROUCH_POSE, GUARD_COLORS, HANG_POSE, KNIGHT_COLORS, PLAYER_COLORS, drawFigure, mixPose, poseFor, type Palette,
-} from './figure';
+import { Rig, drawActor } from './figure';
 
 export const VIEW_W = TW * ROOM_W; // 640
 export const VIEW_H = TH * ROOM_H; // 384
 export const HUD_H = 26;
 
+type Ctx = CanvasRenderingContext2D;
+
 interface ThemeColors {
-  bg: string; bgLine: string; bgHi: string;
-  wall: string; wallLine: string; wallHi: string; wallShade: string;
-  floor: string; floorTop: string; floorShade: string;
-  ambient: string;
+  /** zadní stěna: nahoře, dole, kámen */
+  back: [string, string]; backStone: string[];
+  stone: string[]; mortar: string; edge: string;
+  top: string; topHi: string; front: string; frontLo: string;
+  /** šero přes celou scénu a barva světla */
+  dark: string; darkA: number; glow: string;
 }
 
 const THEMES: Record<Theme, ThemeColors> = {
   sklep: {
-    bg: '#1a2131', bgLine: '#121826', bgHi: '#222b3f',
-    wall: '#3c4862', wallLine: '#29324a', wallHi: '#56637f', wallShade: '#2a3349',
-    floor: '#56617a', floorTop: '#8a95ad', floorShade: '#323a50',
-    ambient: 'rgba(8,10,22,0.35)',
+    back: ['#1b2436', '#2b3448'], backStone: ['#2c374d', '#303b53', '#273146', '#354059'],
+    stone: ['#5a6884', '#65738f', '#515e79', '#6d7a94', '#5f6a80'], mortar: '#2a3347', edge: '#93a3bf',
+    top: '#8b98b0', topHi: '#b9c4d6', front: '#5d6a84', frontLo: '#353f55',
+    dark: '#070a16', darkA: 0.54, glow: '255,164,78',
   },
   palac: {
-    bg: '#2b2119', bgLine: '#1d1610', bgHi: '#362a1f',
-    wall: '#8b6e4c', wallLine: '#5e4a33', wallHi: '#b08f66', wallShade: '#6a533a',
-    floor: '#9c8058', floorTop: '#d3b688', floorShade: '#5f4c33',
-    ambient: 'rgba(20,10,0,0.25)',
+    back: ['#33241f', '#4d372b'], backStone: ['#4e392d', '#543e31', '#483429', '#5a4335'],
+    stone: ['#a98660', '#b7946b', '#9c7a57', '#c0a07a', '#ad8d69'], mortar: '#5b4431', edge: '#ecd2a4',
+    top: '#d2b083', topHi: '#f3dcb0', front: '#9a7650', frontLo: '#5d442f',
+    dark: '#130a08', darkA: 0.52, glow: '255,176,92',
   },
   zahrada: {
-    bg: '#0d1a22', bgLine: '#09131a', bgHi: '#13232c',
-    wall: '#2e4a3a', wallLine: '#1f3428', wallHi: '#45664f', wallShade: '#22382b',
-    floor: '#5f6b58', floorTop: '#97a38a', floorShade: '#3a4436',
-    ambient: 'rgba(0,10,30,0.35)',
+    back: ['#101b3d', '#3a4a6c'], backStone: [],
+    stone: ['#3f6b4a', '#487753', '#365e41', '#52835b', '#2f5439'], mortar: '#1b3427', edge: '#86b77c',
+    top: '#9aa58f', topHi: '#cdd6bd', front: '#69745f', frontLo: '#3b4538',
+    dark: '#060b1e', darkA: 0.34, glow: '190,215,255',
   },
   sluj: {
-    bg: '#231210', bgLine: '#170b09', bgHi: '#2e1814',
-    wall: '#4e2b22', wallLine: '#331b15', wallHi: '#6d3d2f', wallShade: '#3b2019',
-    floor: '#6d4234', floorTop: '#a5684f', floorShade: '#3e241c',
-    ambient: 'rgba(40,5,0,0.25)',
+    back: ['#1f0e10', '#4a1f18'], backStone: ['#3a1c19', '#43211c', '#331815', '#4c2720'],
+    stone: ['#6f3f34', '#7b483a', '#62362d', '#855141', '#6a3a35'], mortar: '#2c1311', edge: '#d98a5c',
+    top: '#a4674f', topHi: '#e09a6c', front: '#74412f', frontLo: '#3c1f1a',
+    dark: '#120406', darkA: 0.4, glow: '255,132,54',
   },
 };
 
 const hash = (c: number, r: number) => {
-  let h = (c * 374761393 + r * 668265263) | 0;
-  h = (h ^ (h >>> 13)) * 1274126177;
+  let h = (Math.floor(c) * 374761393 + Math.floor(r) * 668265263) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 };
+const clamp = (v: number, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+/** Plynulé mihotání 0–1 (bez náhody, aby se neměnilo s frekvencí displeje). */
+const flicker = (t: number, s: number) => 0.5 + 0.22 * Math.sin(t * 0.21 + s) + 0.17 * Math.sin(t * 0.37 + s * 2.3) + 0.11 * Math.sin(t * 0.83 + s * 5.1);
+
+interface Particle { x: number; y: number; vx: number; vy: number; t: number; life: number; r: number; color: string; kind: 'dust' | 'spark' | 'chip' }
 
 export class Renderer {
-  private ctx: CanvasRenderingContext2D;
+  private ctx: Ctx;
   private bgCache = new Map<string, HTMLCanvasElement>();
+  private rigs = new WeakMap<Actor, Rig>();
+  private parts: Particle[] = [];
+  private lightCv = document.createElement('canvas');
+  private scale = 1;
 
-  constructor(private canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
+    this.lightCv.width = VIEW_W / 2;
+    this.lightCv.height = VIEW_H / 2;
   }
 
   get context() {
     return this.ctx;
   }
 
-  /** Statické pozadí místnosti (cihly, zdi) – kreslí se jednou a ukládá. */
+  /** Počet skutečných bodů na jeden herní bod. */
+  setScale(s: number) {
+    if (s !== this.scale) this.bgCache.clear();
+    this.scale = s;
+  }
+
+  clearCache() {
+    this.bgCache.clear();
+    this.parts = [];
+  }
+
+  private rig(a: Actor): Rig {
+    let r = this.rigs.get(a);
+    if (!r) this.rigs.set(a, (r = new Rig(a)));
+    return r;
+  }
+
+  // ── animace a částice (jednou za herní snímek) ────────────────
+  tick(w: World, events: Sfx[]) {
+    for (const a of [w.player, ...w.enemies]) if (a.kind !== 'drak') this.rig(a).tick(a);
+    const p = w.player;
+    const dust = w.def.theme === 'zahrada' ? '150,165,140' : w.def.theme === 'sluj' ? '190,130,105' : w.def.theme === 'palac' ? '215,190,150' : '165,175,195';
+    const puff = (n: number, power: number, x = p.x, y = p.y) => {
+      for (let i = 0; i < n; i++) {
+        const s = n === 1 ? -p.dir : i % 2 ? 1 : -1;
+        this.parts.push({ x: x + s * Math.random() * 7, y: y - 1, vx: s * (0.25 + Math.random() * power), vy: -Math.random() * power * 0.45, t: 0, life: 22 + Math.random() * 18, r: 2 + Math.random() * 2.5 * Math.min(1.6, power), color: dust, kind: 'dust' });
+      }
+    };
+    const foe = w.enemies.reduce<Actor | null>((b, e) => (!b || Math.abs(e.x - p.x) < Math.abs(b.x - p.x) ? e : b), null);
+    for (const e of events) {
+      if (e === 'step' && p.st === 'run') puff(1, 0.7);
+      else if (e === 'land') puff(6, 1);
+      else if (e === 'thud') puff(14, 1.9);
+      else if (e === 'jump') puff(4, 0.9);
+      else if ((e === 'clang' || e === 'hit') && foe) {
+        const mx = (p.x + foe.x) / 2, my = p.y - 58;
+        for (let i = 0; i < (e === 'clang' ? 14 : 8); i++) {
+          const an = Math.random() * 6.28, v = 1 + Math.random() * 2.6;
+          this.parts.push({ x: mx, y: my, vx: Math.cos(an) * v, vy: Math.sin(an) * v - 0.8, t: 0, life: 14 + Math.random() * 12, r: 1.2, color: e === 'clang' ? '255,226,150' : '215,60,50', kind: 'spark' });
+        }
+      }
+    }
+    if (p.st === 'skid' && Math.abs(p.vx) > 0.8 && w.frame % 2 === 0) {
+      this.parts.push({ x: p.x + p.dir * 16, y: p.y - 1, vx: p.vx * 0.3, vy: -0.2 - Math.random() * 0.4, t: 0, life: 24, r: 2.6, color: dust, kind: 'dust' });
+    }
+    for (const d of w.debris) {
+      if (w.frame % 3 === 0) this.parts.push({ x: d.c * TW + Math.random() * TW, y: d.y, vx: 0, vy: 0.5, t: 0, life: 26, r: 2.5, color: dust, kind: 'dust' });
+    }
+    for (const l of w.loose.values()) {
+      if (l.state === 'shake' && l.t % 4 === 1) this.parts.push({ x: l.c * TW + Math.random() * TW, y: FY(l.r) + 13, vx: 0, vy: 1, t: 0, life: 30, r: 1.4, color: dust, kind: 'chip' });
+    }
+    for (const q of this.parts) {
+      q.t++;
+      q.x += q.vx;
+      q.y += q.vy;
+      if (q.kind === 'dust') { q.vx *= 0.92; q.vy *= 0.92; q.r += 0.09; } else q.vy += 0.16;
+    }
+    this.parts = this.parts.filter((q) => q.t < q.life).slice(-260);
+  }
+
+  // ── statické pozadí místnosti ─────────────────────────────────
   private roomBg(w: World, rx: number, ry: number): HTMLCanvasElement {
     const k = `${w.index}:${rx}:${ry}`;
-    let cv = this.bgCache.get(k);
-    if (cv) return cv;
-    cv = document.createElement('canvas');
-    cv.width = VIEW_W;
-    cv.height = VIEW_H;
+    const hit = this.bgCache.get(k);
+    if (hit) return hit;
+    const cv = document.createElement('canvas');
+    cv.width = Math.ceil(VIEW_W * this.scale);
+    cv.height = Math.ceil(VIEW_H * this.scale);
     const g = cv.getContext('2d')!;
-    const th = THEMES[w.def.theme];
-    g.fillStyle = th.bg;
+    g.scale(this.scale, this.scale);
+    const theme = w.def.theme;
+    const th = THEMES[theme];
+    const ox = rx * VIEW_W, oy = ry * VIEW_H;
+
+    const grd = g.createLinearGradient(0, 0, 0, VIEW_H);
+    grd.addColorStop(0, th.back[0]);
+    grd.addColorStop(1, th.back[1]);
+    g.fillStyle = grd;
     g.fillRect(0, 0, VIEW_W, VIEW_H);
-    // zadní zdivo
-    const bh = 16;
-    for (let y = 0; y < VIEW_H; y += bh) {
-      const off = ((y / bh) % 2) * 24;
-      for (let x = -48 + off; x < VIEW_W; x += 48) {
-        const v = hash(x + rx * 999, y + ry * 777);
-        g.fillStyle = v > 0.82 ? th.bgHi : th.bg;
-        g.fillRect(x + 1, y + 1, 46, bh - 2);
-      }
-      g.fillStyle = th.bgLine;
-      g.fillRect(0, y, VIEW_W, 1);
+    if (theme === 'zahrada') this.night(g, rx);
+    else {
+      this.masonry(g, ox, oy, th.backStone, th.back[0], 22, 0.55, theme === 'sluj' ? 7 : 2.5, false);
+      if (theme === 'sluj') this.cave(g, rx, ry);
+      else this.architecture(g, w, rx, ry, th);
     }
-    if (w.def.theme === 'zahrada') {
-      // noční obloha nad živými ploty
-      const grd = g.createLinearGradient(0, 0, 0, VIEW_H);
-      grd.addColorStop(0, '#0b1830');
-      grd.addColorStop(1, '#0d1a22');
-      g.fillStyle = grd;
-      g.globalAlpha = 0.85;
-      g.fillRect(0, 0, VIEW_W, VIEW_H);
-      g.globalAlpha = 1;
-      for (let i = 0; i < 40; i++) {
-        const sx = hash(i, rx * 7 + ry) * VIEW_W;
-        const sy = hash(i * 3, rx + 11) * VIEW_H * 0.9;
-        g.fillStyle = `rgba(255,255,230,${0.3 + hash(i, 5) * 0.6})`;
-        g.fillRect(sx, sy, 1.5, 1.5);
-      }
+
+    // zdi a zem jako jeden souvislý blok
+    const c0 = rx * ROOM_W, r0 = ry * ROOM_H;
+    const mask = new Path2D();
+    for (let r = -1; r <= ROOM_H; r++) {
+      for (let c = 0; c < ROOM_W; c++) if (w.isWall(c0 + c, r0 + r)) mask.rect(c * TW, r * TH - 12, TW + 0.5, TH + 0.5);
     }
-    // zdi
+    g.save();
+    g.clip(mask);
+    g.fillStyle = th.mortar;
+    g.fillRect(0, 0, VIEW_W, VIEW_H);
+    if (theme === 'zahrada') this.hedge(g, ox, oy, th);
+    else this.masonry(g, ox, oy, th.stone, th.mortar, 32, 1, theme === 'sluj' ? 9 : 3.5, true);
+    g.restore();
+
+    this.depth(g, w, c0, r0);
+
+    // osvětlená hrana zdí u volného prostoru
+    g.lineWidth = 1.4;
     for (let r = 0; r < ROOM_H; r++) {
       for (let c = 0; c < ROOM_W; c++) {
-        const wc = rx * ROOM_W + c;
-        const wr = ry * ROOM_H + r;
-        if (!w.isWall(wc, wr)) continue;
-        const x = c * TW;
-        const y = r * TH - 12;
-        g.fillStyle = th.wall;
-        g.fillRect(x, y, TW, TH);
-        for (let by = 0; by < TH; by += 21) {
-          const off = (Math.floor(by / 21) % 2) * 16;
-          for (let bx = -32 + off; bx < TW; bx += 32) {
-            const v = hash(wc * 13 + bx, wr * 7 + by);
-            g.fillStyle = v > 0.7 ? th.wallHi : v < 0.2 ? th.wallShade : th.wall;
-            g.fillRect(x + Math.max(0, bx) + 1, y + by + 1, Math.min(31, TW - Math.max(0, bx)) - 2 + Math.min(0, bx), 19);
-          }
+        if (!w.isWall(c0 + c, r0 + r)) continue;
+        const x = c * TW, y = r * TH - 12;
+        g.strokeStyle = th.edge;
+        for (const [d, ex] of [[-1, x + 0.7], [1, x + TW - 0.7]] as const) {
+          if (w.isWall(c0 + c + d, r0 + r) || c0 + c + d < 0 || c0 + c + d >= w.w) continue;
+          g.globalAlpha = 0.45;
+          g.beginPath();
+          for (let yy = 0; yy <= TH; yy += 8) g.lineTo(ex + (hash(c * 9 + yy, r + d) - 0.5) * 2, y + yy);
+          g.stroke();
         }
-        g.fillStyle = th.wallLine;
-        g.fillRect(x, y, TW, 2);
-        // stín na straně u volného prostoru
-        if (!w.isWall(wc + 1, wr)) { g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(x + TW - 4, y, 4, TH); }
-        if (!w.isWall(wc - 1, wr)) { g.fillStyle = 'rgba(255,255,255,0.08)'; g.fillRect(x, y, 3, TH); }
+        g.globalAlpha = 1;
       }
     }
     this.bgCache.set(k, cv);
     return cv;
   }
 
-  clearCache() {
-    this.bgCache.clear();
+  /** Nepravidelné zdivo; vzor navazuje mezi místnostmi. */
+  private masonry(g: Ctx, ox: number, oy: number, colors: string[], mortar: string, rowH: number, relief: number, round: number, big: boolean) {
+    const y0 = Math.floor(oy / rowH) - 1;
+    const rows = Math.ceil(VIEW_H / rowH) + 2;
+    for (let i = 0; i < rows; i++) {
+      const row = y0 + i;
+      let x = -80 - hash(row, 17) * 50;
+      let n = 0;
+      while (x < VIEW_W) {
+        const v = hash(row * 31 + n, ox + 7);
+        const wd = big ? 34 + v * 36 : 30 + v * 40;
+        const yy = row * rowH - oy;
+        const jt = round > 5 ? (hash(n, row) - 0.5) * 6 : 0;
+        const rx = x + 0.9, ry = yy + 0.9 + jt, rw = wd - 1.8, rh = rowH - 1.8;
+        const tone = hash(n * 7 + 3, row * 5);
+        g.fillStyle = colors[Math.floor(tone * colors.length)];
+        g.beginPath();
+        g.roundRect(rx, ry, rw, rh, round * (0.6 + v * 0.8));
+        g.fill();
+        // plasticita: světlo shora zleva, stín vpravo dole
+        g.save();
+        g.clip();
+        g.lineWidth = 2.2;
+        g.strokeStyle = `rgba(255,240,215,${0.17 * relief})`;
+        g.beginPath();
+        g.moveTo(rx + 0.6, ry + rh); g.lineTo(rx + 0.6, ry + 0.8); g.lineTo(rx + rw, ry + 0.8);
+        g.stroke();
+        g.strokeStyle = `rgba(0,0,0,${0.3 * relief})`;
+        g.beginPath();
+        g.moveTo(rx + rw - 0.6, ry); g.lineTo(rx + rw - 0.6, ry + rh - 0.6); g.lineTo(rx, ry + rh - 0.6);
+        g.stroke();
+        // zrnitost a praskliny
+        for (let q = 0; q < (big ? 9 : 4); q++) {
+          g.fillStyle = hash(q, n + row * 3) > 0.5 ? `rgba(255,255,255,${0.06 * relief})` : `rgba(0,0,0,${0.13 * relief})`;
+          g.fillRect(rx + hash(q * 3 + n, row) * rw, ry + hash(q * 5, row + n) * rh, 1 + hash(q, row) * 4, 1.1);
+        }
+        if (hash(n + 90, row * 3) > 0.86) {
+          g.strokeStyle = `rgba(0,0,0,${0.35 * relief})`;
+          g.lineWidth = 0.9;
+          g.beginPath();
+          let cx = rx + rw * 0.3, cy = ry;
+          g.moveTo(cx, cy);
+          for (let q = 0; q < 4; q++) { cx += (hash(q, n * 3 + row) - 0.35) * 11; cy += rh / 4; g.lineTo(cx, cy); }
+          g.stroke();
+        }
+        g.restore();
+        x += wd;
+        n++;
+      }
+    }
+    void mortar;
   }
 
-  /** Vykreslí místnost roomX; svisle může kamera stát i mezi dvěma místnostmi (camY v px). */
-  draw(w: World, roomX: number, camY: number, opts: { flash?: number } = {}) {
+  /** Živý plot místo zdi. */
+  private hedge(g: Ctx, ox: number, oy: number, th: ThemeColors) {
+    for (let layer = 0; layer < 3; layer++) {
+      for (let y = -6; y < VIEW_H + 10; y += 9) {
+        for (let x = -6; x < VIEW_W + 10; x += 9) {
+          const h1 = hash(x + ox + layer * 91, y + oy);
+          const h2 = hash(y + oy + layer * 37, x + ox);
+          if (h1 < 0.18 + layer * 0.2) continue;
+          g.fillStyle = th.stone[Math.min(4, Math.floor(h2 * 5))];
+          g.globalAlpha = 0.65 + layer * 0.15;
+          g.beginPath();
+          g.ellipse(x + h2 * 10, y + h1 * 10, 5.4 - layer * 0.8, 2.7, h1 * 6.28, 0, 7);
+          g.fill();
+        }
+      }
+    }
+    g.globalAlpha = 1;
+    for (let i = 0; i < 26; i++) {
+      // bílé růže
+      const x = hash(i, ox + 3) * VIEW_W, y = hash(i * 7, oy + 5) * VIEW_H;
+      for (let q = 0; q < 5; q++) {
+        g.fillStyle = q ? '#e9dfe8' : '#fff';
+        g.beginPath();
+        g.arc(x + Math.cos(q * 1.26) * 2, y + Math.sin(q * 1.26) * 2, 1.9, 0, 7);
+        g.fill();
+      }
+      g.fillStyle = '#d9b45a';
+      g.beginPath(); g.arc(x, y, 1.2, 0, 7); g.fill();
+    }
+  }
+
+  private night(g: Ctx, rx: number) {
+    for (let i = 0; i < 90; i++) {
+      const y = hash(i * 3, rx + 11) * VIEW_H * 0.8;
+      g.fillStyle = `rgba(255,250,225,${0.25 + hash(i, 5) * 0.65})`;
+      g.beginPath();
+      g.arc(hash(i, rx * 7 + 1) * VIEW_W, y, 0.5 + hash(i, 9) * 0.8, 0, 7);
+      g.fill();
+    }
+    // měsíc je jen jeden, v ostatních místnostech jeho záře
+    const mx = 470 - rx * 150;
+    const glow = g.createRadialGradient(mx, 170, 5, mx, 170, 210);
+    glow.addColorStop(0, 'rgba(210,225,255,0.4)');
+    glow.addColorStop(1, 'rgba(210,225,255,0)');
+    g.fillStyle = glow;
+    g.fillRect(0, 0, VIEW_W, VIEW_H);
+    g.fillStyle = '#f1ecd6';
+    g.beginPath(); g.arc(mx, 170, 20, 0, 7); g.fill();
+    g.fillStyle = 'rgba(170,165,150,0.35)';
+    g.beginPath(); g.arc(mx - 6, 165, 4.5, 0, 7); g.arc(mx + 7, 176, 3, 0, 7); g.fill();
+    // vzdálené kopce a zámek
+    const hill = (base: number, amp: number, f: number, color: string) => {
+      g.fillStyle = color;
+      g.beginPath();
+      g.moveTo(0, VIEW_H);
+      for (let x = 0; x <= VIEW_W; x += 10) {
+        const X = x + rx * VIEW_W;
+        g.lineTo(x, base + Math.sin(X * f) * amp + Math.sin(X * f * 2.7 + 1) * amp * 0.4);
+      }
+      g.lineTo(VIEW_W, VIEW_H);
+      g.fill();
+    };
+    hill(275, 18, 0.008, '#263657');
+    if (rx % 2 === 0) {
+      g.fillStyle = '#1d2a48';
+      for (const [x, h, wd] of [[120, 90, 20], [150, 60, 46], [185, 112, 16], [205, 50, 34]]) {
+        g.fillRect(x, 285 - h, wd, h);
+        g.beginPath(); g.moveTo(x - 3, 285 - h); g.lineTo(x + wd / 2, 285 - h - wd * 1.3); g.lineTo(x + wd + 3, 285 - h); g.fill();
+      }
+      g.fillStyle = '#f3c566';
+      for (const [x, y] of [[128, 215], [162, 245], [191, 195], [176, 252], [214, 252]]) g.fillRect(x, y, 2.4, 4);
+    }
+    hill(305, 12, 0.013, '#1b2b41');
+    // stromy
+    for (let i = 0; i < 9; i++) {
+      const x = hash(i, rx + 40) * VIEW_W, s = 0.7 + hash(i, rx + 60) * 0.7;
+      g.fillStyle = '#14243a';
+      g.fillRect(x - 2 * s, 300, 4 * s, 50);
+      g.beginPath();
+      for (let q = 0; q < 6; q++) g.arc(x + (hash(q, i) - 0.5) * 34 * s, 300 - hash(i, q) * 34 * s, 15 * s, 0, 7);
+      g.fill();
+    }
+    hill(338, 6, 0.03, '#142333');
+  }
+
+  /** Slepé oblouky, římsa a závěsy na zadní stěně. */
+  private architecture(g: Ctx, w: World, rx: number, ry: number, th: ThemeColors) {
+    const palace = w.def.theme === 'palac';
+    for (let r = 0; r < ROOM_H; r++) {
+      for (let c = 0; c < ROOM_W; c++) {
+        const wc = rx * ROOM_W + c, wr = ry * ROOM_H + r;
+        const open = (cc: number) => !w.isWall(cc, wr) && !'wWEPKabcdef'.includes(w.tile(cc, wr));
+        if (!open(wc)) continue;
+        const x = c * TW, bottom = FY(r), h = hash(wc * 3 + 1, wr * 7 + 2);
+        if (palace && h > 0.8 && !'tT'.includes(w.tile(wc, wr))) {
+          // závěs s lipovým listem
+          const red = hash(wc, wr) > 0.5;
+          const gr = g.createLinearGradient(x + 16, 0, x + 48, 0);
+          gr.addColorStop(0, red ? '#6d2027' : '#24405e');
+          gr.addColorStop(0.4, red ? '#8f2c33' : '#30557c');
+          gr.addColorStop(1, red ? '#551820' : '#1b3049');
+          g.fillStyle = 'rgba(0,0,0,0.3)';
+          g.fillRect(x + 18, bottom - 96, 34, 66);
+          g.fillStyle = gr;
+          g.beginPath();
+          g.moveTo(x + 15, bottom - 100); g.lineTo(x + 49, bottom - 100); g.lineTo(x + 49, bottom - 36); g.lineTo(x + 32, bottom - 24); g.lineTo(x + 15, bottom - 36);
+          g.fill();
+          g.strokeStyle = '#d5ab4c'; g.lineWidth = 1.3; g.stroke();
+          g.fillStyle = '#d5ab4c';
+          g.beginPath();
+          g.moveTo(x + 32, bottom - 50);
+          g.bezierCurveTo(x + 18, bottom - 60, x + 21, bottom - 80, x + 32, bottom - 73);
+          g.bezierCurveTo(x + 43, bottom - 80, x + 46, bottom - 60, x + 32, bottom - 50);
+          g.fill();
+          g.fillStyle = '#4a3222'; g.fillRect(x + 12, bottom - 103, 40, 3.4);
+        } else if (c % 5 === 2 && open(wc + 1) && c < 9 && w.support(wc, wr) && w.support(wc + 1, wr)) {
+          // dvojitý slepý oblouk
+          const ax = x + TW, rad = 40;
+          g.fillStyle = 'rgba(0,0,0,0.26)';
+          g.beginPath();
+          g.moveTo(ax - rad, bottom); g.lineTo(ax - rad, bottom - 58); g.arc(ax, bottom - 58, rad, Math.PI, 0); g.lineTo(ax + rad, bottom);
+          g.fill();
+          for (let i = 0; i <= 8; i++) {
+            const a0 = Math.PI + (i / 9) * Math.PI + 0.02, a1 = Math.PI + ((i + 1) / 9) * Math.PI - 0.02;
+            g.fillStyle = th.backStone[(i + c) % th.backStone.length];
+            g.beginPath(); g.arc(ax, bottom - 58, rad + 9, a0, a1); g.arc(ax, bottom - 58, rad, a1, a0, true); g.fill();
+            g.strokeStyle = 'rgba(255,240,215,0.1)'; g.lineWidth = 1; g.stroke();
+          }
+        }
+      }
+      if (palace) {
+        g.fillStyle = 'rgba(236,200,140,0.1)';
+        g.fillRect(0, r * TH + 12, VIEW_W, 1.5);
+        g.fillRect(0, r * TH + 19, VIEW_W, 1.5);
+      }
+    }
+    if (!palace) {
+      // vlhkost, mech a řetězy
+      for (let i = 0; i < 7; i++) {
+        const x = hash(i, rx * 5 + ry) * VIEW_W;
+        const gr = g.createLinearGradient(0, 0, 0, VIEW_H);
+        gr.addColorStop(0, 'rgba(70,110,95,0.2)'); gr.addColorStop(1, 'rgba(70,110,95,0)');
+        g.fillStyle = gr;
+        g.fillRect(x, 0, 5 + hash(i, 2) * 18, VIEW_H);
+      }
+    }
+  }
+
+  private cave(g: Ctx, rx: number, ry: number) {
+    // žhavé žíly ve skále a krápníky v pozadí
+    for (let i = 0; i < 4; i++) {
+      let x = hash(i, rx * 9 + ry) * VIEW_W, y = hash(i * 5, rx + ry * 3) * VIEW_H;
+      g.beginPath();
+      g.moveTo(x, y);
+      for (let q = 0; q < 8; q++) { x += (hash(q, i + rx) - 0.4) * 34; y += (hash(i, q + ry) - 0.3) * 24; g.lineTo(x, y); }
+      g.strokeStyle = 'rgba(255,90,20,0.12)'; g.lineWidth = 9; g.stroke();
+      g.strokeStyle = 'rgba(255,120,35,0.4)'; g.lineWidth = 2.2; g.stroke();
+      g.strokeStyle = 'rgba(255,215,120,0.6)'; g.lineWidth = 0.8; g.stroke();
+    }
+    for (let i = 0; i < 16; i++) {
+      const x = hash(i, rx * 3 + 77) * VIEW_W, l = 18 + hash(i, ry + 4) * 60, wd = 6 + hash(i, 8) * 11;
+      g.fillStyle = 'rgba(20,7,8,0.5)';
+      g.beginPath(); g.moveTo(x - wd, 0); g.quadraticCurveTo(x - 1, l * 0.4, x, l); g.quadraticCurveTo(x + 1, l * 0.4, x + wd, 0); g.fill();
+    }
+  }
+
+  /** Hloubka: vnitřek zdí tmavne, u zdí a pod stropem leží na zadní stěně stín. */
+  private depth(g: Ctx, w: World, c0: number, r0: number) {
+    const q = 4;
+    const mw = VIEW_W / q, mh = VIEW_H / q;
+    const m = document.createElement('canvas');
+    m.width = mw; m.height = mh;
+    const mg = m.getContext('2d')!;
+    const img = mg.createImageData(mw, mh);
+    const wallAt = (c: number, r: number) => w.isWall(c, r);
+    for (let py = 0; py < mh; py++) {
+      for (let px = 0; px < mw; px++) {
+        const x = (px + 0.5) * q, y = (py + 0.5) * q + 12;
+        const c = Math.floor(x / TW), r = Math.floor(y / TH);
+        const me = wallAt(c0 + c, r0 + r);
+        let best = 90;
+        for (let dr = -1; dr <= 1; dr++) for (let dc = -2; dc <= 2; dc++) {
+          if (wallAt(c0 + c + dc, r0 + r + dr) === me) continue;
+          const dx = Math.max((c + dc) * TW - x, 0, x - (c + dc + 1) * TW);
+          const dy = Math.max((r + dr) * TH - y, 0, y - (r + dr + 1) * TH);
+          // pod podlahou se stín neprotahuje vzhůru
+          best = Math.min(best, Math.hypot(dx, dy * (me ? 1 : dr > 0 ? 3 : 1)));
+        }
+        const a = me ? clamp((best - 8) / 62) * 0.8 : Math.pow(clamp(1 - best / 34), 1.6) * 0.5;
+        img.data[(py * mw + px) * 4 + 3] = a * 255;
+        img.data[(py * mw + px) * 4 + 2] = 8;
+      }
+    }
+    mg.putImageData(img, 0, 0);
+    g.save();
+    g.imageSmoothingEnabled = true;
+    g.imageSmoothingQuality = 'high';
+    // dvě kresby se společným ořezem, aby hrana zdi zůstala ostrá
+    for (const inside of [true, false]) {
+      const clip = new Path2D();
+      for (let r = -1; r <= ROOM_H; r++) for (let c = 0; c < ROOM_W; c++) if (wallAt(c0 + c, r0 + r) === inside) clip.rect(c * TW, r * TH - 12, TW, TH);
+      g.save();
+      g.clip(clip);
+      g.drawImage(m, 0, 0, VIEW_W, VIEW_H);
+      g.restore();
+    }
+    g.restore();
+  }
+
+  // ── scéna ─────────────────────────────────────────────────────
+  /** k = poloha mezi předchozím a současným herním snímkem (0–1). */
+  draw(w: World, roomX: number, camY: number, k = 1) {
     const ctx = this.ctx;
     const th = THEMES[w.def.theme];
     const ox = roomX * VIEW_W;
-    const oy = camY;
     const roomY = Math.floor(camY / VIEW_H);
+    const f = w.frame + k;
     ctx.save();
-    if (w.shake > 0) ctx.translate((Math.random() - 0.5) * w.shake * 0.8, (Math.random() - 0.5) * w.shake * 0.8);
-    ctx.drawImage(this.roomBg(w, roomX, roomY), 0, roomY * VIEW_H - camY);
-    if (camY > roomY * VIEW_H && roomY + 1 < w.h / ROOM_H) ctx.drawImage(this.roomBg(w, roomX, roomY + 1), 0, (roomY + 1) * VIEW_H - camY);
-    ctx.translate(-ox, -oy);
+    ctx.beginPath();
+    ctx.rect(0, 0, VIEW_W, VIEW_H);
+    ctx.clip();
+    if (w.shake > 0) ctx.translate(Math.sin(f * 2.1) * w.shake * 0.22, Math.cos(f * 2.7) * w.shake * 0.3);
+    ctx.drawImage(this.roomBg(w, roomX, roomY), 0, roomY * VIEW_H - camY, VIEW_W, VIEW_H);
+    if (camY > roomY * VIEW_H && roomY + 1 < w.h / ROOM_H) ctx.drawImage(this.roomBg(w, roomX, roomY + 1), 0, (roomY + 1) * VIEW_H - camY, VIEW_W, VIEW_H);
+    ctx.translate(-ox, -camY);
 
     const c0 = roomX * ROOM_W;
     const r0 = Math.max(0, Math.floor(camY / TH) - 1);
     const rN = Math.min(w.h, Math.ceil((camY + VIEW_H) / TH) + 1);
-    const lights: [number, number, number][] = [];
+    /** x, y, poloměr, síla, teplá záře */
+    const lights: [number, number, number, number, boolean][] = [];
+    const cells = (fn: (c: number, r: number, t: string, x: number, fy: number) => void) => {
+      for (let r = r0; r < rN; r++) for (let c = c0; c < c0 + ROOM_W; c++) fn(c, r, w.tile(c, r), c * TW, FY(r));
+    };
 
-    // zadní dekorace
-    for (let r = r0; r < rN; r++) {
-      for (let c = c0; c < c0 + ROOM_W; c++) {
-        const t = w.tile(c, r);
-        const x = c * TW, y = r * TH;
-        if (t === 't' || t === 'T') {
-          this.torch(x + 32, y + 44, w.frame + c * 7);
-          lights.push([x + 32, y + 40, 150]);
-        }
-        if (t === 'w' || t === 'W') this.window(x + 32, y + 24, w.def.theme);
-        if (t === 'E' && w.door) this.door(x, y, w.door.open, th);
+    cells((c, r, t, x, fy) => {
+      if (t === 't' || t === 'T') {
+        this.torch(x + 32, fy - 74, f, c * 3.1 + r);
+        lights.push([x + 32, fy - 82, 178 + flicker(f, c) * 26, 1, true]);
       }
-    }
-    // princezna
-    if (w.princess && Math.floor(w.princess.c / ROOM_W) === roomX && w.princess.r >= r0 && w.princess.r < rN) {
-      this.princess(w.princess.c * TW + 32, FY(w.princess.r), w.frame, w.bossDead);
-    }
-    // podlahy a předměty
-    for (let r = r0; r < rN; r++) {
-      for (let c = c0; c < c0 + ROOM_W; c++) {
-        if (w.isWall(c, r)) continue;
-        const t = w.tile(c, r);
-        const x = c * TW;
-        const fy = FY(r);
-        const loose = w.loose.get(`${c},${r}`);
-        if (w.hasFloor(c, r)) {
-          let dy = 0, dx = 0;
-          if (loose && loose.state === 'shake') { dy = Math.random() * 3; dx = (Math.random() - 0.5) * 2; }
-          if (loose && loose.state === 'idle') dy = (w.frame + c * 13) % 200 < 6 ? 1 : 0;
-          this.floor(x + dx, fy + dy, th, !!loose, c, r);
-          if (w.rubble.has(`${c},${r}`)) this.rubble(x, fy, c, r);
+      if (t === 'w' || t === 'W') {
+        if (w.def.theme === 'zahrada') {
+          let gr = r;
+          while (gr < w.h - 1 && !w.support(c, gr)) gr++;
+          this.lantern(x + 32, fy, f, c, FY(gr));
         }
-        if (t === 'P') this.pillar(x, r * TH, fy, th);
-        if (isItem(t)) this.item(t, x + 32, fy, w.frame + c * 17);
-        const pl = w.plates.get(`${c},${r}`);
-        if (pl) this.plate(x, fy, pl.pressed, pl.exit, th);
-        const sp = w.spikes.get(`${c},${r}`);
-        if (sp) this.spikes(x, fy, sp.ext);
+        else this.window(x + 32, fy - 100);
+        lights.push([x + 32, fy - 70, 120, 0.75, w.def.theme === 'zahrada']);
       }
+      if (t === 'E' && w.door) {
+        this.door(x, fy, w.door.open, th);
+        lights.push([x + 32, fy - 45, 80 + w.door.open * 90, 0.55 + 0.45 * w.door.open, w.door.open > 0.1]);
+      }
+      if (t === 'P') this.pillar(x, r * TH, fy, th);
+      const g = w.gates.get(`${c},${r}`);
+      if (g) this.gate(x + 32, r * TH, fy, g.open);
+      const b = w.blades.get(`${c},${r}`);
+      if (b) this.blade(x + 32, fy, ((w.frame + k + b.phase) % 120) / 120, false);
+    });
+    if (w.princess && Math.floor(w.princess.c / ROOM_W) === roomX) {
+      this.princess(w.princess.c * TW + 32, FY(w.princess.r), f, w.bossDead);
+      lights.push([w.princess.c * TW + 32, FY(w.princess.r) - 50, 95, 0.8, true]);
     }
-    // padající trosky
-    for (const d of w.debris) this.floor(d.c * TW + 4, d.y, th, true, d.c, 0, 0.85);
+    cells((c, r, t, x, fy) => {
+      if (w.isWall(c, r)) return;
+      const loose = w.loose.get(`${c},${r}`);
+      if (w.hasFloor(c, r)) {
+        let dx = 0, dy = 0;
+        if (loose?.state === 'shake') { dy = Math.abs(Math.sin(f * 1.3)) * 2.4; dx = Math.sin(f * 1.9) * 1.1; }
+        else if (loose && (w.frame + c * 53) % 260 < 10) dy = Math.sin(((w.frame + c * 53) % 260) / 10 * Math.PI) * 1.2;
+        const open = (cc: number) => !w.isWall(cc, r) && !w.hasFloor(cc, r);
+        this.floor(x + dx, fy + dy, th, w.def.theme, !!loose, c, r, open(c - 1), open(c + 1), !w.isWall(c, r + 1));
+        if (w.rubble.has(`${c},${r}`)) this.rubble(x, fy, c, r, th);
+      }
+      const pl = w.plates.get(`${c},${r}`);
+      if (pl) this.plate(x, fy, pl.pressed, pl.exit, th);
+      const sp = w.spikes.get(`${c},${r}`);
+      if (sp) this.spikes(x, fy, sp.ext);
+      if (isItem(t)) {
+        this.item(t, x + 32, fy, f + c * 17);
+        lights.push([x + 32, fy - 8, 42, 0.6, false]);
+      }
+    });
+    for (const d of w.debris) this.floor(d.c * TW + 2, d.y, th, w.def.theme, true, d.c, 0, true, true, true);
 
     // postavy (mrtví vespod)
     const actors = [...w.enemies, w.player].sort((a, b) => (a.st === 'dead' ? 0 : 1) - (b.st === 'dead' ? 0 : 1));
     for (const a of actors) {
-      const [ax] = w.roomOf(a);
-      if (Math.abs(ax - roomX) > 1 || a.y < camY - 60 || a.y > camY + VIEW_H + 160) continue;
-      this.actor(w, a);
+      if (Math.abs(w.roomOf(a)[0] - roomX) > 1 || a.y < camY - 60 || a.y > camY + VIEW_H + 160) continue;
+      this.shadow(w, a);
+      if (a.kind === 'drak') this.dragon(a, f);
+      else drawActor(ctx, a, this.rig(a), k);
     }
+    const p = this.rig(w.player).at(k);
+    lights.push([p.x, p.y - 50, 105, 0.62, false]);
+    for (const a of w.enemies) if (a.st !== 'dead') lights.push([a.x, a.y - 50, a.kind === 'drak' ? 190 : 80, 0.5, a.kind === 'drak']);
 
-    // přední prvky: mříže, čepele, sloupy
-    for (let r = r0; r < rN; r++) {
-      for (let c = c0; c < c0 + ROOM_W; c++) {
-        const g = w.gates.get(`${c},${r}`);
-        if (g) this.gate(c * TW + 32, r * TH, FY(r), g.open);
-        const b = w.blades.get(`${c},${r}`);
-        if (b) this.blade(c * TW + 32, FY(r), w.bladePhase(b));
-        // přední hrana podlahy (postava stojí „v“ podlaze)
-        if (w.hasFloor(c, r) && !w.loose.has(`${c},${r}`)) {
-          ctx.fillStyle = th.floorShade;
-          ctx.fillRect(c * TW, FY(r) + 9, TW, 5);
-        }
-      }
-    }
-
+    cells((c, r, _t, x, fy) => {
+      const b = w.blades.get(`${c},${r}`);
+      if (b) this.blade(x + 32, fy, ((w.frame + k + b.phase) % 120) / 120, true);
+      // přední řada bodců zakryje nohy
+      const sp = w.spikes.get(`${c},${r}`);
+      if (sp && sp.ext > 0.05) this.spikes(x + 4, fy + 4, sp.ext * 0.7);
+    });
+    this.drawParts(k);
+    ctx.translate(ox, camY);
+    this.light(lights, ox, camY, th, f, w.def.theme);
     ctx.restore();
+  }
 
-    // světla a šero
-    ctx.save();
-    ctx.fillStyle = th.ambient;
-    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  private light(lights: [number, number, number, number, boolean][], ox: number, oy: number, th: ThemeColors, f: number, theme: Theme) {
+    const lg = this.lightCv.getContext('2d')!;
+    lg.setTransform(0.5, 0, 0, 0.5, 0, 0);
+    lg.globalCompositeOperation = 'source-over';
+    lg.clearRect(0, 0, VIEW_W, VIEW_H);
+    lg.globalAlpha = th.darkA;
+    lg.fillStyle = th.dark;
+    lg.fillRect(0, 0, VIEW_W, VIEW_H);
+    lg.globalAlpha = 1;
+    lg.globalCompositeOperation = 'destination-out';
+    for (const [x, y, rad, a] of lights) {
+      const gr = lg.createRadialGradient(x - ox, y - oy, 0, x - ox, y - oy, rad);
+      gr.addColorStop(0, `rgba(0,0,0,${a})`);
+      gr.addColorStop(0.45, `rgba(0,0,0,${a * 0.6})`);
+      gr.addColorStop(1, 'rgba(0,0,0,0)');
+      lg.fillStyle = gr;
+      lg.fillRect(x - ox - rad, y - oy - rad, rad * 2, rad * 2);
+    }
+    const ctx = this.ctx;
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(this.lightCv, 0, 0, VIEW_W, VIEW_H);
     ctx.globalCompositeOperation = 'lighter';
-    for (const [lx, ly, rad] of lights) {
-      const fl = 0.85 + Math.sin(w.frame / 4 + lx) * 0.08 + Math.random() * 0.05;
-      const gr = ctx.createRadialGradient(lx - ox, ly - oy, 4, lx - ox, ly - oy, rad * fl);
-      gr.addColorStop(0, 'rgba(255,170,70,0.28)');
-      gr.addColorStop(1, 'rgba(255,120,40,0)');
+    for (const [x, y, rad, a, warm] of lights) {
+      if (!warm) continue;
+      const gr = ctx.createRadialGradient(x - ox, y - oy, 0, x - ox, y - oy, rad);
+      const s = theme === 'zahrada' ? '255,196,120' : th.glow;
+      gr.addColorStop(0, `rgba(${s},${0.3 * a})`);
+      gr.addColorStop(0.35, `rgba(${s},${0.1 * a})`);
+      gr.addColorStop(1, `rgba(${s},0)`);
       ctx.fillStyle = gr;
-      ctx.fillRect(lx - ox - rad, ly - oy - rad, rad * 2, rad * 2);
+      ctx.fillRect(x - ox - rad, y - oy - rad, rad * 2, rad * 2);
     }
-    if (w.def.theme === 'sluj') {
-      const gr = ctx.createLinearGradient(0, VIEW_H, 0, VIEW_H - 140);
-      gr.addColorStop(0, 'rgba(255,60,10,0.18)');
-      gr.addColorStop(1, 'rgba(255,60,10,0)');
-      ctx.fillStyle = gr;
-      ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    // vznášející se prach, světlušky nebo žhavé jiskry
+    for (let i = 0; i < 22; i++) {
+      const s = 0.12 + hash(i, 3) * 0.2;
+      const up = theme === 'sluj' ? 1 : 0.25;
+      const x = (hash(i, 1) * VIEW_W + Math.sin(f / 70 + i) * 26 + f * s * 0.4) % VIEW_W;
+      const y = VIEW_H - ((hash(i, 2) * VIEW_H + f * s * up) % VIEW_H);
+      const tw = 0.5 + 0.5 * Math.sin(f / 22 + i * 1.9);
+      ctx.fillStyle = theme === 'zahrada' ? `rgba(200,255,140,${0.6 * tw * tw})` : theme === 'sluj' ? `rgba(255,140,50,${0.55 * tw})` : `rgba(255,225,180,${0.13 * tw})`;
+      ctx.beginPath();
+      ctx.arc(x, y, theme === 'zahrada' ? 1.5 : 1, 0, 7);
+      ctx.fill();
     }
-    ctx.restore();
-    if (opts.flash) {
-      ctx.fillStyle = `rgba(255,255,255,${opts.flash})`;
-      ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    ctx.globalCompositeOperation = 'source-over';
+    const vg = ctx.createRadialGradient(VIEW_W / 2, VIEW_H / 2, 190, VIEW_W / 2, VIEW_H / 2, 400);
+    vg.addColorStop(0, 'rgba(0,0,0,0)');
+    vg.addColorStop(1, 'rgba(0,0,0,0.42)');
+    ctx.fillStyle = vg;
+    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  }
+
+  private shadow(w: World, a: Actor) {
+    if (a.st === 'hang' || a.st === 'climb' || a.st === 'climbDown') return;
+    // stín na nejbližší podlaze pod postavou
+    const c = Math.floor(a.x / TW);
+    for (let r = Math.max(0, Math.floor((a.y - 4) / TH)); r < w.h; r++) {
+      if (!w.support(c, r)) continue;
+      const h = FY(r) - a.y;
+      const s = clamp(1 - h / 170);
+      this.ctx.fillStyle = `rgba(0,0,0,${0.42 * s})`;
+      this.ctx.beginPath();
+      this.ctx.ellipse(a.x, FY(r) + 0.5, (a.kind === 'drak' ? 90 : a.st === 'dead' ? 36 : 19) * (0.6 + 0.4 * s), 3.6, 0, 0, 7);
+      this.ctx.fill();
+      return;
+    }
+  }
+
+  private drawParts(k: number) {
+    const ctx = this.ctx;
+    for (const q of this.parts) {
+      const a = 1 - (q.t + k - 1) / q.life;
+      const x = q.x + q.vx * (k - 1), y = q.y + q.vy * (k - 1);
+      if (q.kind === 'spark') {
+        ctx.strokeStyle = `rgba(${q.color},${clamp(a)})`;
+        ctx.lineWidth = q.r;
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - q.vx * 2.4, y - q.vy * 2.4); ctx.stroke();
+      } else {
+        ctx.fillStyle = `rgba(${q.color},${clamp(a) * (q.kind === 'dust' ? 0.3 : 0.9)})`;
+        ctx.beginPath(); ctx.arc(x, y, q.r, 0, 7); ctx.fill();
+      }
     }
   }
 
   // ── prvky mapy ────────────────────────────────────────────────
-  private floor(x: number, fy: number, th: ThemeColors, loose: boolean, c: number, r: number, alpha = 1) {
-    const ctx = this.ctx;
-    ctx.globalAlpha = alpha;
-    ctx.fillStyle = th.floor;
-    ctx.fillRect(x, fy, loose ? TW - 8 : TW, 12);
-    ctx.fillStyle = th.floorTop;
-    ctx.fillRect(x, fy, loose ? TW - 8 : TW, 3);
-    ctx.fillStyle = th.floorShade;
-    if (loose) {
-      ctx.fillRect(x + 18 + hash(c, r) * 20, fy + 3, 2, 8);
-      ctx.fillRect(x + 6, fy + 8, 14, 1.5);
-    } else {
-      ctx.fillRect(x + TW - 1, fy + 2, 1, 10);
+  private floor(x: number, fy: number, th: ThemeColors, theme: Theme, loose: boolean, c: number, r: number, endL: boolean, endR: boolean, floating: boolean) {
+    const g = this.ctx;
+    const x0 = x + (loose ? 2 : 0), x1 = x + TW - (loose ? 2 : 0);
+    if (floating) {
+      // stín pod podlahou na zadní stěně
+      const sh = g.createLinearGradient(0, fy + 13, 0, fy + 36);
+      sh.addColorStop(0, 'rgba(0,0,0,0.42)'); sh.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = sh;
+      g.fillRect(x0, fy + 12, x1 - x0, 24);
     }
-    // podhled (spodní strana dlaždice ve stropu pod ní)
-    ctx.fillStyle = 'rgba(0,0,0,0.25)';
-    ctx.fillRect(x, fy + 12, loose ? TW - 8 : TW, 4);
-    ctx.globalAlpha = 1;
+    const jag = (i: number) => (hash(c * 11 + i, r * 5) - 0.3) * 5;
+    const L = (i: number) => x0 + (endL ? jag(i) : 0), R = (i: number) => x1 - (endR ? jag(i + 7) : 0);
+    // přední hrana
+    const gr = g.createLinearGradient(0, fy + 2, 0, fy + 14);
+    gr.addColorStop(0, th.front); gr.addColorStop(1, th.frontLo);
+    g.fillStyle = gr;
+    g.beginPath();
+    g.moveTo(L(0), fy + 2); g.lineTo(R(0), fy + 2); g.lineTo(R(1), fy + 8); g.lineTo(R(2), fy + 13.5); g.lineTo(L(2), fy + 13.5); g.lineTo(L(1), fy + 8);
+    g.fill();
+    // vrchní plocha v mírném nadhledu
+    const tg = g.createLinearGradient(0, fy - 5, 0, fy + 3);
+    tg.addColorStop(0, th.front); tg.addColorStop(1, th.top);
+    g.fillStyle = tg;
+    g.beginPath();
+    g.moveTo(L(0) + (endL ? 3 : 0), fy - 5); g.lineTo(R(0) - (endR ? 3 : 0), fy - 5); g.lineTo(R(0), fy + 3); g.lineTo(L(0), fy + 3);
+    g.fill();
+    g.fillStyle = th.topHi;
+    g.globalAlpha = 0.75;
+    g.fillRect(L(0), fy + 2.1, R(0) - L(0), 1.2);
+    g.globalAlpha = 1;
+    // spáry
+    g.strokeStyle = 'rgba(0,0,0,0.38)';
+    g.lineWidth = 1;
+    g.beginPath();
+    const s1 = x + 14 + hash(c, r) * 34;
+    g.moveTo(s1 + 2, fy - 5); g.lineTo(s1, fy + 3); g.lineTo(s1, fy + 13);
+    if (!loose) { g.moveTo(x1 + 1, fy - 5); g.lineTo(x1 - 0.5, fy + 3); g.lineTo(x1 - 0.5, fy + 13); }
+    g.stroke();
+    if (loose) {
+      g.strokeStyle = 'rgba(0,0,0,0.6)';
+      g.lineWidth = 1.3;
+      g.beginPath();
+      g.moveTo(x0, fy - 5); g.lineTo(x0, fy + 13); g.moveTo(x1, fy - 5); g.lineTo(x1, fy + 13);
+      g.moveTo(x + 20, fy + 3); g.lineTo(x + 25, fy + 7); g.lineTo(x + 22, fy + 13);
+      g.moveTo(x + 47, fy + 3); g.lineTo(x + 43, fy + 9);
+      g.stroke();
+    }
+    if (theme === 'zahrada' && !loose) {
+      g.strokeStyle = '#5f9455';
+      g.lineWidth = 1.1;
+      g.beginPath();
+      for (let i = 0; i < 9; i++) {
+        const gx = x + hash(i, c) * TW, h = 3 + hash(c, i) * 6;
+        g.moveTo(gx, fy - 3); g.quadraticCurveTo(gx + 1, fy - 3 - h * 0.6, gx + (hash(i, c + 3) - 0.5) * 6, fy - 3 - h);
+      }
+      g.stroke();
+    } else if (theme === 'sklep' && hash(c * 5, r * 3 + 1) > 0.6) {
+      g.fillStyle = 'rgba(96,142,98,0.55)';
+      for (let i = 0; i < 5; i++) { g.beginPath(); g.ellipse(x + 8 + hash(i, c) * 40, fy + 4 + hash(c, i) * 3, 4 + hash(i, r) * 4, 2, 0, 0, 7); g.fill(); }
+    }
+    if (floating && !loose) {
+      // krakorec u konce římsy
+      for (const [end, bx, s] of [[endL, x0 + 9, 1], [endR, x1 - 9, -1]] as const) {
+        if (!end) continue;
+        g.fillStyle = th.frontLo;
+        g.beginPath(); g.moveTo(bx - 4 * s, fy + 13); g.lineTo(bx + 13 * s, fy + 13); g.quadraticCurveTo(bx + 11 * s, fy + 24, bx + 1 * s, fy + 26); g.fill();
+      }
+    }
   }
 
-  private rubble(x: number, fy: number, c: number, r: number) {
-    const ctx = this.ctx;
-    ctx.fillStyle = '#6d6a66';
-    for (let i = 0; i < 6; i++) {
-      const rx = x + 8 + hash(c * 3 + i, r) * 46;
-      const s = 3 + hash(i, c + r) * 5;
-      ctx.fillRect(rx, fy - s + 1, s + 2, s);
+  private rubble(x: number, fy: number, c: number, r: number, th: ThemeColors) {
+    const g = this.ctx;
+    for (let i = 0; i < 9; i++) {
+      const rx = x + 8 + hash(c * 3 + i, r) * 46, s = 2.5 + hash(i, c + r) * 5;
+      g.fillStyle = i % 2 ? th.front : th.top;
+      g.beginPath();
+      g.moveTo(rx - s, fy + 1); g.lineTo(rx - s * 0.6, fy - s); g.lineTo(rx + s * 0.5, fy - s * 1.1); g.lineTo(rx + s, fy + 1);
+      g.fill();
+      g.strokeStyle = 'rgba(0,0,0,0.35)'; g.lineWidth = 0.7; g.stroke();
     }
   }
 
   private pillar(x: number, top: number, fy: number, th: ThemeColors) {
-    const ctx = this.ctx;
-    ctx.fillStyle = th.wallShade;
-    ctx.fillRect(x + 22, top - 12, 20, fy - top + 12);
-    ctx.fillStyle = th.wallHi;
-    ctx.fillRect(x + 24, top - 12, 5, fy - top + 12);
-    ctx.fillStyle = th.wall;
-    ctx.fillRect(x + 16, fy - 10, 32, 10);
-    ctx.fillRect(x + 16, top - 12, 32, 8);
-  }
-
-  private torch(x: number, y: number, f: number) {
-    const ctx = this.ctx;
-    ctx.fillStyle = '#3b2a1a';
-    ctx.fillRect(x - 3, y, 6, 18);
-    ctx.fillStyle = '#5c5c62';
-    ctx.fillRect(x - 6, y + 14, 12, 3);
-    const h = 12 + Math.sin(f / 3) * 3 + Math.random() * 3;
-    ctx.fillStyle = '#ff8a24';
-    ctx.beginPath();
-    ctx.ellipse(x, y - h / 2 + 2, 5.5, h / 2 + 2, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ffe08a';
-    ctx.beginPath();
-    ctx.ellipse(x, y - h / 3 + 2, 2.5, h / 3, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  private window(x: number, y: number, theme: Theme) {
-    const ctx = this.ctx;
-    if (theme === 'zahrada') {
-      // v zahradě místo okna strom a keř
-      ctx.fillStyle = '#16241c';
-      ctx.fillRect(x - 3, y + 30, 6, 74);
-      ctx.fillStyle = '#1d3326';
-      for (const [dx, dy, r] of [[0, 14, 24], [-16, 30, 18], [16, 30, 18], [0, 36, 20]] as const) {
-        ctx.beginPath();
-        ctx.arc(x + dx, y + dy, r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.fillStyle = 'rgba(150,190,255,0.12)';
-      ctx.beginPath();
-      ctx.arc(x - 8, y + 6, 12, 0, Math.PI * 2);
-      ctx.fill();
-      return;
+    const g = this.ctx;
+    const y0 = top + 1;
+    const gr = g.createLinearGradient(x + 20, 0, x + 44, 0);
+    gr.addColorStop(0, th.frontLo); gr.addColorStop(0.32, th.top); gr.addColorStop(0.6, th.front); gr.addColorStop(1, th.frontLo);
+    g.fillStyle = 'rgba(0,0,0,0.3)';
+    g.fillRect(x + 26, y0, 26, fy - y0 - 4);
+    g.fillStyle = gr;
+    g.beginPath();
+    g.moveTo(x + 22, y0 + 10); g.quadraticCurveTo(x + 19, (y0 + fy) / 2, x + 21, fy - 10); g.lineTo(x + 43, fy - 10); g.quadraticCurveTo(x + 45, (y0 + fy) / 2, x + 42, y0 + 10);
+    g.fill();
+    for (const [px, py, pw, ph] of [[14, y0, 36, 5], [17, y0 + 5, 30, 6], [17, fy - 12, 30, 6], [13, fy - 7, 38, 6]]) {
+      g.beginPath(); g.roundRect(x + px, py, pw, ph, 1.5); g.fill();
+      g.strokeStyle = 'rgba(0,0,0,0.3)'; g.lineWidth = 0.8; g.stroke();
     }
-    ctx.fillStyle = '#16243b';
-    ctx.beginPath();
-    ctx.moveTo(x - 14, y + 44);
-    ctx.lineTo(x - 14, y + 12);
-    ctx.arc(x, y + 12, 14, Math.PI, 0);
-    ctx.lineTo(x + 14, y + 44);
-    ctx.fill();
-    ctx.fillStyle = '#e9ecd0';
-    ctx.beginPath();
-    ctx.arc(x + 5, y + 10, 4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#0a0e16';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x, y + 44);
-    ctx.moveTo(x - 14, y + 26);
-    ctx.lineTo(x + 14, y + 26);
-    ctx.stroke();
   }
 
-  private door(x: number, y: number, open: number, th: ThemeColors) {
-    const ctx = this.ctx;
-    const left = x + 10, w = TW - 20, top = y + 22, bottom = FY(Math.floor(y / TH));
-    // ostění
-    ctx.fillStyle = th.wallHi;
-    ctx.fillRect(left - 6, top - 6, w + 12, bottom - top + 6);
-    // světlo za dveřmi
-    const gr = ctx.createLinearGradient(0, top, 0, bottom);
-    gr.addColorStop(0, '#fff3c4');
-    gr.addColorStop(1, '#e7b35a');
-    ctx.fillStyle = gr;
-    ctx.fillRect(left, top, w, bottom - top);
-    // schody
-    ctx.fillStyle = 'rgba(160,110,50,0.6)';
-    for (let i = 0; i < 4; i++) ctx.fillRect(left, bottom - 10 - i * 14, w - i * 6, 3);
-    // vrata vyjíždějí nahoru
-    const hidden = (bottom - top) * open;
-    ctx.fillStyle = '#4a3420';
-    ctx.fillRect(left, top, w, bottom - top - hidden);
-    ctx.fillStyle = '#2e2013';
-    for (let i = 1; i < 4; i++) ctx.fillRect(left + (w / 4) * i - 1, top, 2, bottom - top - hidden);
-    ctx.fillRect(left, top + (bottom - top - hidden) - 4, w, 4);
+  private torch(x: number, y: number, f: number, seed: number) {
+    const g = this.ctx;
+    g.strokeStyle = '#24232a'; g.lineWidth = 3; g.lineCap = 'round';
+    g.beginPath(); g.moveTo(x, y + 30); g.lineTo(x, y + 12); g.stroke();
+    g.fillStyle = '#4b2f1b';
+    g.beginPath(); g.moveTo(x - 4, y); g.lineTo(x + 4, y); g.lineTo(x + 2, y + 24); g.lineTo(x - 2, y + 24); g.fill();
+    g.fillStyle = '#6a6a74'; g.fillRect(x - 6, y + 3, 12, 3); g.fillRect(x - 4, y + 15, 8, 2.5);
+    const flame = (h: number, wd: number, color: string, s: number) => {
+      const sw = Math.sin(f * 0.17 + s + seed) * 2.6 + Math.sin(f * 0.31 + s * 2) * 1.4;
+      g.fillStyle = color;
+      g.beginPath();
+      g.moveTo(x - wd, y - 1);
+      g.bezierCurveTo(x - wd * 1.35, y - h * 0.5, x - wd * 0.2 + sw * 0.4, y - h * 0.6, x + sw, y - h);
+      g.bezierCurveTo(x + wd * 0.5 + sw * 0.5, y - h * 0.6, x + wd * 1.4, y - h * 0.45, x + wd, y - 1);
+      g.quadraticCurveTo(x, y + 3, x - wd, y - 1);
+      g.fill();
+    };
+    const n = flicker(f, seed);
+    flame(20 + n * 11, 6.4, '#e2571c', 0);
+    flame(15 + n * 8, 4.6, '#ff9d2e', 1.3);
+    flame(8 + n * 5, 2.7, '#fff0b0', 2.1);
+    for (let i = 0; i < 3; i++) {
+      const q = ((f * 0.013 + i / 3 + seed) % 1 + 1) % 1;
+      g.fillStyle = `rgba(255,190,90,${(1 - q) * 0.8})`;
+      g.fillRect(x + Math.sin(q * 9 + i * 2 + seed) * 6, y - 20 - q * 42, 1.3, 1.3);
+    }
+  }
+
+  /** Košatý strom s lucernou; kmen vždy dosáhne až na zem (ground). */
+  private lantern(x: number, fy: number, f: number, seed: number, ground: number) {
+    const g = this.ctx;
+    const gr = g.createLinearGradient(x - 14, 0, x + 6, 0);
+    gr.addColorStop(0, '#1b1614'); gr.addColorStop(0.5, '#4a372a'); gr.addColorStop(1, '#241b17');
+    g.fillStyle = gr;
+    g.beginPath();
+    g.moveTo(x - 17, ground); g.quadraticCurveTo(x - 10, ground - 12, x - 9, fy - 88); g.lineTo(x - 2, fy - 88);
+    g.quadraticCurveTo(x - 2, ground - 12, x + 6, ground); g.fill();
+    g.strokeStyle = '#2b2119'; g.lineWidth = 3.4; g.lineCap = 'round';
+    g.beginPath(); g.moveTo(x - 5, fy - 78); g.quadraticCurveTo(x + 2, fy - 94, x + 12, fy - 97); g.stroke();
+    for (let i = 0; i < 90; i++) {
+      const a = hash(i, seed) * 6.28, d = Math.sqrt(hash(seed + 3, i));
+      const lx = x - 6 + Math.cos(a) * d * 34, ly = fy - 104 + Math.sin(a) * d * 23;
+      const lit = ly < fy - 108 ? 1 : 0;
+      g.fillStyle = ['#1f4030', '#2a5540', '#35694c', '#417c57'][Math.floor(hash(i, seed + 9) * 3) + lit];
+      g.beginPath(); g.ellipse(lx, ly, 5.6, 3.6, hash(i, 4) * 3, 0, 7); g.fill();
+    }
+    const sw = Math.sin(f / 38 + seed) * 2.5;
+    g.strokeStyle = '#19151a'; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x + 8, fy - 96); g.lineTo(x + 8 + sw, fy - 76); g.stroke();
+    g.fillStyle = '#ffd98a';
+    g.beginPath(); g.roundRect(x + 3 + sw, fy - 75, 10, 13, 3); g.fill();
+    g.strokeStyle = '#2c2420'; g.lineWidth = 1.5; g.stroke();
+    g.beginPath(); g.moveTo(x + 8 + sw, fy - 75); g.lineTo(x + 8 + sw, fy - 62); g.stroke();
+  }
+
+  private window(x: number, y: number) {
+    const g = this.ctx;
+    const arch = (r: number, h: number) => {
+      g.beginPath(); g.moveTo(x - r, y + h); g.lineTo(x - r, y + 16); g.quadraticCurveTo(x - r, y + 2, x, y - r + 12); g.quadraticCurveTo(x + r, y + 2, x + r, y + 16); g.lineTo(x + r, y + h); g.closePath();
+    };
+    g.fillStyle = 'rgba(235,205,160,0.28)'; arch(21, 58); g.fill();
+    const sky = g.createLinearGradient(0, y, 0, y + 54);
+    sky.addColorStop(0, '#16275a'); sky.addColorStop(1, '#5a6f9f');
+    g.fillStyle = sky; arch(16, 54); g.fill();
+    g.save(); g.clip();
+    g.fillStyle = '#f4efd8'; g.beginPath(); g.arc(x + 6, y + 18, 4.4, 0, 7); g.fill();
+    g.fillStyle = '#22335c'; g.beginPath(); g.moveTo(x - 17, y + 54); g.lineTo(x - 17, y + 44); g.quadraticCurveTo(x - 4, y + 34, x + 17, y + 46); g.lineTo(x + 17, y + 54); g.fill();
+    g.restore();
+    g.strokeStyle = '#2a1f1c'; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(x, y - 3); g.lineTo(x, y + 54); g.moveTo(x - 16, y + 22); g.lineTo(x + 16, y + 22); g.moveTo(x - 16, y + 38); g.lineTo(x + 16, y + 38); g.stroke();
+    // měsíční světlo na stěně
+    g.fillStyle = 'rgba(150,180,255,0.07)';
+    g.beginPath(); g.moveTo(x - 16, y + 12); g.lineTo(x + 16, y + 12); g.lineTo(x + 52, y + 96); g.lineTo(x - 2, y + 96); g.fill();
+  }
+
+  private door(x: number, fy: number, open: number, th: ThemeColors) {
+    const g = this.ctx;
+    const cx = x + 32, h = 96, r = 24;
+    const arch = (rr: number, hh: number) => { g.beginPath(); g.moveTo(cx - rr, fy); g.lineTo(cx - rr, fy - hh + rr); g.arc(cx, fy - hh + rr, rr, Math.PI, 0); g.lineTo(cx + rr, fy); g.closePath(); };
+    g.fillStyle = th.front; arch(r + 7, h + 7); g.fill();
+    g.strokeStyle = th.topHi; g.globalAlpha = 0.5; g.lineWidth = 1.2; g.stroke(); g.globalAlpha = 1;
+    g.strokeStyle = 'rgba(0,0,0,0.4)'; g.lineWidth = 1;
+    for (let i = 0; i <= 8; i++) {
+      const a = Math.PI + (i / 8) * Math.PI, yy = fy - h + r;
+      g.beginPath(); g.moveTo(cx + Math.cos(a) * r, yy + Math.sin(a) * r); g.lineTo(cx + Math.cos(a) * (r + 7), yy + Math.sin(a) * (r + 7)); g.stroke();
+    }
+    g.save();
+    arch(r, h); g.clip();
+    const gr = g.createLinearGradient(0, fy - h, 0, fy);
+    gr.addColorStop(0, '#fff6d2'); gr.addColorStop(1, '#e39a45');
+    g.fillStyle = gr; g.fillRect(cx - r, fy - h, r * 2, h);
+    for (let i = 0; i < 6; i++) {
+      // schody vzhůru do světla
+      g.fillStyle = `rgba(120,70,30,${0.55 - i * 0.08})`;
+      g.fillRect(cx - r + i * 2.5, fy - 4 - i * 8, (r - i * 2.5) * 2, 4.5);
+    }
+    // dubová vrata se zdvihají
+    const up = h * open * 0.94;
+    g.translate(0, -up);
+    g.fillStyle = '#5b3d25'; g.fillRect(cx - r, fy - h, r * 2, h);
+    for (let i = 0; i < 6; i++) {
+      g.fillStyle = i % 2 ? '#684729' : '#4f3520';
+      g.fillRect(cx - r + i * 8, fy - h, 7.2, h);
+    }
+    g.fillStyle = '#2b2a30';
+    for (const yy of [18, 50, 80]) g.fillRect(cx - r, fy - h + yy, r * 2, 5);
+    g.fillStyle = '#8a8d99';
+    for (const yy of [20.5, 52.5, 82.5]) for (let i = 0; i < 6; i++) { g.beginPath(); g.arc(cx - r + 4 + i * 8, fy - h + yy, 1.3, 0, 7); g.fill(); }
+    g.restore();
   }
 
   private plate(x: number, fy: number, pressed: boolean, exit: boolean, th: ThemeColors) {
-    const ctx = this.ctx;
-    const h = pressed ? 1 : 4;
-    ctx.fillStyle = exit ? '#c9a23a' : th.floorTop;
-    ctx.fillRect(x + 8, fy - h, TW - 16, h + 2);
-    ctx.fillStyle = 'rgba(0,0,0,0.4)';
-    ctx.fillRect(x + 8, fy + 1, TW - 16, 1);
+    const g = this.ctx;
+    const h = pressed ? 0.8 : 4.5;
+    g.fillStyle = 'rgba(0,0,0,0.45)';
+    g.beginPath(); g.roundRect(x + 7, fy - 3, TW - 14, 6, 1.5); g.fill();
+    g.fillStyle = exit ? '#8d6a24' : th.frontLo;
+    g.fillRect(x + 10, fy - h + 1, TW - 20, h + 1);
+    g.fillStyle = exit ? (pressed ? '#ffe08a' : '#dcb044') : th.topHi;
+    g.beginPath(); g.moveTo(x + 13, fy - h - 3); g.lineTo(x + TW - 13, fy - h - 3); g.lineTo(x + TW - 10, fy - h + 1.5); g.lineTo(x + 10, fy - h + 1.5); g.fill();
   }
 
   private spikes(x: number, fy: number, ext: number) {
-    if (ext <= 0.02) {
-      this.ctx.fillStyle = '#222';
-      for (let i = 0; i < 5; i++) this.ctx.fillRect(x + 10 + i * 10, fy, 4, 2);
-      return;
-    }
-    const ctx = this.ctx;
-    const h = 26 * ext;
-    ctx.fillStyle = '#c4c8d0';
+    const g = this.ctx;
     for (let i = 0; i < 5; i++) {
-      const sx = x + 10 + i * 10;
-      ctx.beginPath();
-      ctx.moveTo(sx, fy + 1);
-      ctx.lineTo(sx + 2, fy - h - (i % 2) * 4);
-      ctx.lineTo(sx + 4, fy + 1);
-      ctx.fill();
+      const sx = x + 8 + i * 12;
+      g.fillStyle = 'rgba(0,0,0,0.7)';
+      g.beginPath(); g.ellipse(sx, fy - 0.5, 3.6, 1.4, 0, 0, 7); g.fill();
+      if (ext < 0.03) continue;
+      const h = (24 + (i % 2) * 6) * ext;
+      const gr = g.createLinearGradient(sx - 3, 0, sx + 3, 0);
+      gr.addColorStop(0, '#eef2f8'); gr.addColorStop(0.5, '#a5adbd'); gr.addColorStop(1, '#525a6b');
+      g.fillStyle = gr;
+      g.beginPath(); g.moveTo(sx - 3, fy); g.quadraticCurveTo(sx - 1.4, fy - h * 0.5, sx, fy - h); g.quadraticCurveTo(sx + 1.4, fy - h * 0.5, sx + 3, fy); g.fill();
     }
   }
 
   private gate(cx: number, top: number, fy: number, open: number) {
-    const ctx = this.ctx;
-    const full = fy - top + 12;
-    const h = full * (1 - open * 0.9);
-    const y0 = top - 12;
-    ctx.fillStyle = '#25272c';
-    ctx.fillRect(cx - 8, y0, 16, 6);
-    ctx.strokeStyle = '#5e626c';
-    ctx.lineWidth = 2;
+    const g = this.ctx;
+    const y0 = top + 2, full = fy - y0;
+    const e = open * open * (3 - 2 * open);
+    const lift = full * e * 0.88;
+    g.fillStyle = '#17161c'; g.fillRect(cx - 14, y0 - 2, 28, 5);
+    g.save();
+    g.beginPath(); g.rect(cx - 16, y0, 32, full + 2); g.clip();
+    g.translate(0, -lift);
     for (let i = -2; i <= 2; i++) {
-      ctx.beginPath();
-      ctx.moveTo(cx + i * 3.5, y0);
-      ctx.lineTo(cx + i * 3.5, y0 + h);
-      ctx.stroke();
+      const gr = g.createLinearGradient(cx + i * 5 - 1.6, 0, cx + i * 5 + 1.6, 0);
+      gr.addColorStop(0, '#a9afbd'); gr.addColorStop(0.5, '#6b7080'); gr.addColorStop(1, '#2e313c');
+      g.fillStyle = gr;
+      g.beginPath(); g.moveTo(cx + i * 5 - 1.5, y0); g.lineTo(cx + i * 5 + 1.5, y0); g.lineTo(cx + i * 5 + 1.5, fy - 7); g.lineTo(cx + i * 5, fy); g.lineTo(cx + i * 5 - 1.5, fy - 7); g.fill();
     }
-    ctx.fillStyle = '#7d828e';
-    for (let yy = y0 + 18; yy < y0 + h; yy += 26) ctx.fillRect(cx - 9, yy, 18, 3);
-    ctx.fillStyle = '#9aa0ab';
-    for (let i = -2; i <= 2; i++) ctx.fillRect(cx + i * 3.5 - 1, y0 + h - 4, 2, 6);
+    for (let yy = y0 + 14; yy < fy - 8; yy += 22) {
+      g.fillStyle = '#4b4f5d'; g.fillRect(cx - 13, yy, 26, 3.6);
+      g.fillStyle = '#9ba2b2'; g.fillRect(cx - 13, yy, 26, 1);
+    }
+    g.restore();
   }
 
-  private blade(cx: number, fy: number, ph: number) {
-    const ctx = this.ctx;
-    // sevřeno při ph < 0.083 (10 snímků z 120)
-    const closed = ph < 0.083 ? 1 : ph < 0.2 ? 1 - (ph - 0.083) / 0.117 : ph > 0.9 ? (ph - 0.9) / 0.1 * 0.4 : 0;
-    const gap = 26 * (1 - closed) + 1;
-    ctx.fillStyle = '#3a3d44';
-    ctx.fillRect(cx - 32, fy - 100, 6, 100);
-    ctx.fillRect(cx + 26, fy - 100, 6, 100);
-    ctx.fillStyle = closed > 0.9 ? '#ff4a3a' : '#c7ccd6';
-    for (const s of [-1, 1]) {
-      ctx.beginPath();
-      ctx.moveTo(cx + s * 30, fy - 92);
-      ctx.lineTo(cx + s * gap, fy - 70);
-      ctx.lineTo(cx + s * gap, fy - 26);
-      ctx.lineTo(cx + s * 30, fy - 6);
-      ctx.fill();
+  /** Mlýnek: zadní rám a zuby; přední polovina se kreslí přes postavu. */
+  private blade(cx: number, fy: number, ph: number, front: boolean) {
+    const g = this.ctx;
+    // sevřeno prvních 10 snímků ze 120, předtím se zuby varovně napřáhnou
+    const closed = ph < 0.083 ? 1 : ph < 0.26 ? 1 - Math.pow((ph - 0.083) / 0.177, 0.7) : ph > 0.95 ? Math.pow((ph - 0.95) / 0.05, 3) * 0.8 : ph > 0.8 ? -0.12 * Math.sin(((ph - 0.8) / 0.15) * Math.PI) : 0;
+    const topY = fy - 100;
+    if (!front) {
+      for (const px of [cx - 29, cx + 23]) {
+        const pg = g.createLinearGradient(px, 0, px + 6, 0);
+        pg.addColorStop(0, '#6a6d7b'); pg.addColorStop(0.4, '#454854'); pg.addColorStop(1, '#1c1d24');
+        g.fillStyle = pg; g.fillRect(px, topY - 3, 6, 103);
+      }
+      g.fillStyle = 'rgba(0,0,0,0.22)'; g.fillRect(cx - 23, topY, 46, 100);
+      g.fillStyle = '#2f2e38'; g.fillRect(cx - 32, topY - 8, 64, 11);
+      g.fillStyle = '#777a88'; g.fillRect(cx - 32, topY - 8, 64, 1.6);
+    }
+    const s = front ? 1 : -1;
+    // horní čelist jde shora, spodní zdola
+    for (const [y, d, reach] of [[topY, 1, 53], [fy + 1, -1, 40]] as const) {
+      const r = reach * Math.max(0.12, 0.2 + closed * 0.8);
+      const gr = g.createLinearGradient(cx - 24, y, cx + 24, y + d * r);
+      gr.addColorStop(0, '#f2f5fb'); gr.addColorStop(0.5, '#a4acbd'); gr.addColorStop(1, '#565d6e');
+      g.fillStyle = gr;
+      g.beginPath();
+      g.moveTo(cx - 24, y);
+      for (let i = 0; i < 4; i++) {
+        const tx = cx - 24 + i * 12;
+        if ((i % 2 === 0) === (s > 0)) { g.lineTo(tx, y); g.lineTo(tx + 6, y + d * r); g.lineTo(tx + 12, y); }
+        else g.lineTo(tx + 12, y);
+      }
+      g.lineTo(cx + 24, y - d * 3); g.lineTo(cx - 24, y - d * 3);
+      g.fill();
+      g.strokeStyle = 'rgba(15,12,18,0.5)'; g.lineWidth = 0.8; g.stroke();
     }
   }
 
   private item(t: string, x: number, fy: number, f: number) {
-    const ctx = this.ctx;
+    const g = this.ctx;
+    const gl = (Math.sin(f / 16) + 1) / 2;
     if (t === '/') {
-      ctx.save();
-      ctx.translate(x, fy - 3);
-      ctx.strokeStyle = '#e1e5ee';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(-18, 0);
-      ctx.lineTo(18, 0);
-      ctx.stroke();
-      ctx.strokeStyle = '#c9a23a';
-      ctx.beginPath();
-      ctx.moveTo(-12, -5);
-      ctx.lineTo(-12, 5);
-      ctx.stroke();
-      if (f % 90 < 12) {
-        ctx.fillStyle = 'rgba(255,255,255,0.9)';
-        ctx.fillRect(-18 + (f % 90) * 3, -2, 4, 4);
-      }
-      ctx.restore();
+      g.save();
+      g.translate(x, fy - 3); g.rotate(-0.05);
+      g.fillStyle = '#e9eef7'; g.beginPath(); g.moveTo(-10, -1.6); g.lineTo(26, -1.4); g.lineTo(31, 0); g.lineTo(26, 1.4); g.lineTo(-10, 1.6); g.fill();
+      g.fillStyle = '#d6ab42'; g.beginPath(); g.roundRect(-13, -6, 3, 12, 1.4); g.fill();
+      g.fillStyle = '#6b3b2a'; g.fillRect(-21, -1.4, 8, 2.8);
+      g.fillStyle = '#d6ab42'; g.beginPath(); g.arc(-22.5, 0, 2.3, 0, 7); g.fill();
+      const q = (f % 110) / 40;
+      if (q < 1) { g.fillStyle = `rgba(255,255,255,${Math.sin(q * Math.PI)})`; g.beginPath(); g.ellipse(-8 + q * 36, 0, 5, 1.3, 0, 0, 7); g.ellipse(-8 + q * 36, 0, 1, 5, 0, 0, 7); g.fill(); }
+      g.restore();
       return;
     }
-    const color = t === '+' ? '#e0303e' : t === '&' ? '#3ccf5a' : '#4a6cff';
-    const big = t === '&';
-    const h = big ? 20 : 14;
-    ctx.fillStyle = 'rgba(220,230,240,0.55)';
-    ctx.fillRect(x - 2, fy - h - 8, 4, 8);
-    ctx.fillStyle = '#7a5530';
-    ctx.fillRect(x - 2.5, fy - h - 11, 5, 4);
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.ellipse(x, fy - h / 2, big ? 8 : 6, h / 2, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // bublinky
-    ctx.fillStyle = 'rgba(255,255,255,0.7)';
-    const b = (f / 6) % 10;
-    ctx.fillRect(x - 2 + (f % 3), fy - b - 4, 2, 2);
+    const col = t === '+' ? ['#ff5a62', '#a3142b', '255,90,90'] : t === '&' ? ['#7bf08e', '#1b8a3f', '110,255,140'] : ['#7f9bff', '#2b3fae', '120,150,255'];
+    const s = t === '&' ? 1.35 : 1;
+    const glow = g.createRadialGradient(x, fy - 8 * s, 1, x, fy - 8 * s, 22 * s);
+    glow.addColorStop(0, `rgba(${col[2]},${0.3 + gl * 0.2})`); glow.addColorStop(1, `rgba(${col[2]},0)`);
+    g.fillStyle = glow; g.fillRect(x - 30, fy - 38, 60, 44);
+    g.save(); g.translate(x, fy); g.scale(s, s);
+    const bg = g.createRadialGradient(-2, -9, 1, 0, -7, 9);
+    bg.addColorStop(0, col[0]); bg.addColorStop(1, col[1]);
+    g.fillStyle = 'rgba(210,230,245,0.45)';
+    g.beginPath(); g.moveTo(-2.4, -19); g.lineTo(-2.4, -13.5); g.bezierCurveTo(-11, -10, -9, 0, -5, 0); g.lineTo(5, 0); g.bezierCurveTo(9, 0, 11, -10, 2.4, -13.5); g.lineTo(2.4, -19); g.fill();
+    g.fillStyle = bg;
+    g.beginPath(); g.moveTo(-6.6, -8); g.bezierCurveTo(-8, -3, -6, -1, -4.6, -1); g.lineTo(4.6, -1); g.bezierCurveTo(6, -1, 8, -3, 6.6, -8); g.quadraticCurveTo(0, -9.5 + Math.sin(f / 13), -6.6, -8); g.fill();
+    g.fillStyle = 'rgba(255,255,255,0.65)'; g.beginPath(); g.ellipse(-4, -7, 1, 3, 0.4, 0, 7); g.fill();
+    for (let i = 0; i < 3; i++) { const q = (f / 50 + i / 3) % 1; g.fillStyle = `rgba(255,255,255,${0.7 * (1 - q)})`; g.beginPath(); g.arc(-3 + i * 3, -2 - q * 6, 0.8, 0, 7); g.fill(); }
+    g.fillStyle = '#8c6239'; g.fillRect(-3, -22, 6, 4);
+    g.restore();
   }
 
   private princess(x: number, fy: number, f: number, free: boolean) {
-    const colors: Palette = {
-      skin: '#efc6a4', hair: '#d9a441', shirt: '#e8e2f2', shirtDark: '#bfb6d0',
-      legs: '#c5b6e3', legsDark: '#a596c8', sash: '#6a4fa3', boots: '#6a4fa3',
-    };
-    const ctx = this.ctx;
-    // dlouhé šaty
-    ctx.fillStyle = '#c5b6e3';
-    ctx.beginPath();
-    ctx.moveTo(x - 16, fy);
-    ctx.lineTo(x - 6, fy - 46);
-    ctx.lineTo(x + 6, fy - 46);
-    ctx.lineTo(x + 16, fy);
-    ctx.fill();
-    drawFigure(ctx, {
-      x, y: fy - 2, dir: -1, anchor: 'feet', colors,
-      pose: free
-        ? { lean: 0, hipF: 0, kneeF: 0, hipB: 0, kneeB: 0, shF: 2.2 + Math.sin(f / 10) * 0.3, elF: 0.3, shB: 0.2, elB: 0.3, sword: null }
-        : { lean: 0.15, hipF: 0, kneeF: 0, hipB: 0, kneeB: 0, shF: 1.2, elF: 1.6, shB: 1.1, elB: 1.7, sword: null },
-    });
-    // dlouhé vlasy a korunka
-    ctx.fillStyle = '#d9a441';
-    ctx.fillRect(x + 1, fy - 92, 7, 26);
-    ctx.fillStyle = '#ffd54a';
-    ctx.fillRect(x - 6, fy - 108, 12, 4);
-    for (let i = 0; i < 3; i++) ctx.fillRect(x - 6 + i * 5, fy - 112, 2, 4);
-  }
-
-  // ── postavy ───────────────────────────────────────────────────
-  private actor(w: World, a: Actor) {
-    const ctx = this.ctx;
-    if (a.kind === 'drak') {
-      this.dragon(a, w.frame);
-      return;
-    }
-    const colors = a.kind === 'hrac' ? PLAYER_COLORS : a.kind === 'rytir' ? KNIGHT_COLORS : GUARD_COLORS;
-    const flash = a.hitFlash > 0 && a.hitFlash % 4 < 2;
-    if (a.st === 'climb' || a.st === 'climbDown') {
-      const k = a.st === 'climb' ? Math.min(1, a.t / 34) : 1 - Math.min(1, a.t / 26);
-      const edgeX = a.dir > 0 ? a.hangC * TW : (a.hangC + 1) * TW;
-      const ly = FY(a.hangR);
-      if (k < 0.5) {
-        const kk = k / 0.5;
-        const pose = { ...HANG_POSE, shF: Math.PI - 0.1 - 0.9 * kk, elF: 1.8 * kk, shB: Math.PI - 0.2 - 0.9 * kk, elB: 1.8 * kk, hipF: 0.1 + 1.2 * kk, kneeF: 0.2 + 1.6 * kk, hipB: 0.6 * kk, kneeB: 0.3 + 1.2 * kk, lean: 0.2 * kk };
-        drawFigure(ctx, { x: edgeX - a.dir * 4, y: ly + 2, dir: a.dir, pose, anchor: 'hands', colors, flash });
-      } else {
-        const kk = (k - 0.5) / 0.5;
-        const pose = mixPose({ ...CROUCH_POSE, lean: 0.7, shF: 0.4, elF: 0.3 }, CROUCH_POSE, kk);
-        drawFigure(ctx, { x: edgeX + a.dir * (18 * kk - 6), y: ly + 14 * (1 - kk), dir: a.dir, pose, anchor: 'feet', colors, flash });
-      }
-      return;
-    }
-    const pf = poseFor(a);
-    if (a.st === 'dead') {
-      const k = Math.min(1, a.deadT / 12);
-      const lieY = a.death === 'impale' ? a.y - 10 : a.y - 5;
-      drawFigure(ctx, {
-        x: a.x, y: lieY, dir: a.dir, pose: pf.pose, anchor: 'feet', colors,
-        rotate: -a.dir * (Math.PI / 2) * k,
-      });
-      if (a.death === 'impale' || a.death === 'cut' || a.death === 'sword') {
-        ctx.fillStyle = 'rgba(150,10,20,0.85)';
-        ctx.fillRect(a.x - 18, a.y - 2, 36 * k, 3);
-      }
-      return;
-    }
-    let y = a.y;
-    let x = a.x;
-    if (pf.anchor === 'hands') {
-      const edgeX = a.dir > 0 ? a.hangC * TW : (a.hangC + 1) * TW;
-      x = edgeX - a.dir * 4;
-      y = FY(a.hangR) + 2;
-    }
-    let alpha: number | undefined;
-    if (a.st === 'door') alpha = Math.max(0, 1 - a.t / 60);
-    drawFigure(ctx, { x, y, dir: a.dir, pose: pf.pose, anchor: pf.anchor, hipLift: pf.hipLift, colors, flash, alpha });
+    const g = this.ctx;
+    const br = Math.sin(f / 26) * 0.6;
+    const ink = () => { g.strokeStyle = 'rgba(20,10,24,0.55)'; g.lineWidth = 0.9; g.stroke(); };
+    g.save(); g.translate(x, fy); g.scale(-1, 1);
+    // vlasy
+    g.fillStyle = '#c98f3a';
+    g.beginPath(); g.moveTo(-2, -93); g.bezierCurveTo(-13, -88, -9, -66, -14, -50 + br); g.quadraticCurveTo(-4, -52, 1, -72); g.fill(); ink();
+    // šaty
+    const gr = g.createLinearGradient(-20, 0, 22, 0);
+    gr.addColorStop(0, '#4c5fae'); gr.addColorStop(0.45, '#8fa3e8'); gr.addColorStop(1, '#5666b4');
+    g.fillStyle = gr;
+    g.beginPath(); g.moveTo(-5, -53); g.bezierCurveTo(-9, -34, -20, -14, -23, 1); g.quadraticCurveTo(0, 4, 20, 1); g.bezierCurveTo(16, -18, 8, -36, 5, -53); g.fill(); ink();
+    g.strokeStyle = 'rgba(30,35,90,0.35)'; g.lineWidth = 1.2;
+    for (const d of [-10, -2, 7]) { g.beginPath(); g.moveTo(d * 0.3, -48); g.quadraticCurveTo(d * 0.8, -24, d * 1.5, 0); g.stroke(); }
+    g.fillStyle = '#e9c566'; g.beginPath(); g.moveTo(-23, 1); g.quadraticCurveTo(0, 4, 20, 1); g.lineTo(19.4, -3); g.quadraticCurveTo(0, 0, -22, -3); g.fill();
+    g.fillStyle = '#7388d6'; g.beginPath(); g.moveTo(-5.5, -52); g.quadraticCurveTo(-8, -66, -5, -76); g.lineTo(3, -77); g.quadraticCurveTo(9, -68, 5.5, -52); g.fill(); ink();
+    g.fillStyle = '#e9c566'; g.fillRect(-6, -54, 12, 3);
+    // hlava
+    g.fillStyle = '#f0c7a6';
+    g.fillRect(-2, -80, 4.5, 6);
+    g.beginPath(); g.moveTo(-3, -94); g.quadraticCurveTo(6, -95, 5.8, -89); g.lineTo(7.6, -86.4); g.quadraticCurveTo(6.6, -85.2, 6, -84.6); g.quadraticCurveTo(5.6, -80, 1.8, -80); g.quadraticCurveTo(-4, -82, -3, -94); g.fill(); ink();
+    g.fillStyle = '#28160f'; g.beginPath(); g.ellipse(4, -88, 0.8, 1.2, 0, 0, 7); g.fill();
+    g.fillStyle = '#c0504a'; g.fillRect(4.6, -83.6, 1.8, 0.9);
+    g.fillStyle = '#dca548'; g.beginPath(); g.moveTo(5.6, -92); g.bezierCurveTo(3, -101, -9, -99, -8, -87); g.quadraticCurveTo(-6, -80, -3, -80); g.quadraticCurveTo(-3, -90, 5.6, -92); g.fill(); ink();
+    g.fillStyle = '#ffd75c'; g.beginPath(); g.moveTo(-7, -95); g.lineTo(-7, -101); g.lineTo(-4, -98); g.lineTo(-1.4, -103); g.lineTo(1.2, -98); g.lineTo(4.4, -100.6); g.lineTo(4, -94.6); g.fill(); ink();
+    // ruce
+    const wave = free ? Math.sin(f / 9) * 5 : 0;
+    g.lineCap = 'round'; g.lineWidth = 5.4; g.strokeStyle = '#8fa3e8';
+    g.beginPath(); g.moveTo(0, -72);
+    if (free) { g.lineTo(11, -80); g.lineTo(14 + wave * 0.5, -91); } else { g.lineTo(7, -61); g.lineTo(9, -70); }
+    g.stroke();
+    g.fillStyle = '#f0c7a6'; g.beginPath(); g.arc(free ? 14.6 + wave * 0.7 : 9.4, free ? -95 : -73, 2.6, 0, 7); g.fill();
+    g.restore();
   }
 
   private dragon(a: Actor, f: number) {
-    const ctx = this.ctx;
-    const d = a.dir;
+    const g = this.ctx;
     const dead = a.st === 'dead';
-    const k = dead ? Math.min(1, a.deadT / 40) : 0;
-    const flash = a.hitFlash > 0 && a.hitFlash % 4 < 2;
-    const body = flash ? '#fff' : '#3f6b35';
-    const belly = flash ? '#fff' : '#b8a248';
-    const bx = a.x - d * 120; // trup za hlavami
-    const by = a.y - 50 + k * 30;
-    ctx.save();
+    const kd = dead ? clamp(a.deadT / 50) : 0;
+    const k = kd * kd * (3 - 2 * kd);
+    const br = dead ? 0 : Math.sin(f / 24);
+    const flash = a.hitFlash > 0 && a.hitFlash % 6 < 3;
+    const C = (s: string) => (flash ? '#fff1da' : s);
+    const ink = () => { g.strokeStyle = 'rgba(12,8,8,0.6)'; g.lineWidth = 1.2; g.stroke(); };
+    g.save();
+    // místní souřadnice: hráč je vždy vpravo (+x), střed trupu 120 za hlavami
+    g.translate(a.x - a.dir * 120, a.y);
+    g.scale(a.dir, 1);
+    const by = -58 + k * 26 + br * 1.2;
     // ocas
-    ctx.strokeStyle = body;
-    ctx.lineWidth = 16;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(bx, by + 10);
-    ctx.quadraticCurveTo(bx - d * 90, by + 40, bx - d * 150, by - 10 + Math.sin(f / 20) * 10);
-    ctx.stroke();
-    // křídlo
-    ctx.fillStyle = flash ? '#fff' : '#2b4a26';
-    ctx.beginPath();
-    ctx.moveTo(bx, by - 30);
-    const wf = Math.sin(f / 25) * 15;
-    ctx.lineTo(bx - d * 60, by - 120 - wf + k * 80);
-    ctx.lineTo(bx - d * 100, by - 60 - wf + k * 60);
-    ctx.lineTo(bx - d * 40, by - 10);
-    ctx.fill();
-    // trup
-    ctx.fillStyle = body;
-    ctx.beginPath();
-    ctx.ellipse(bx, by, 70, 42 - k * 10, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = belly;
-    ctx.beginPath();
-    ctx.ellipse(bx + d * 10, by + 14, 50, 22 - k * 8, 0, 0, Math.PI * 2);
-    ctx.fill();
+    const tail = Math.sin(f / 30) * 10 * (1 - k);
+    g.fillStyle = C('#2f5638');
+    g.beginPath();
+    g.moveTo(-42, by - 14);
+    g.bezierCurveTo(-95, by + 4, -112, -14, -150, -26 - tail);
+    g.lineTo(-164, -40 - tail); g.lineTo(-158, -22 - tail); g.lineTo(-166, -10 - tail); g.lineTo(-148, -16 - tail);
+    g.bezierCurveTo(-112, 6, -80, 2, -30, by + 36);
+    g.fill(); ink();
+    // zadní křídlo a přední křídlo
+    const wing = (o: number, col: string, vein: string) => {
+      const fl = (Math.sin(f / 28 + o) * 12 - 6) * (1 - k);
+      const tipY = by - 118 - fl + k * 112;
+      g.fillStyle = C(col);
+      g.beginPath();
+      g.moveTo(-4 + o * 14, by - 30);
+      g.quadraticCurveTo(-20, by - 90 + k * 60, -58 + o * 10, tipY);
+      g.quadraticCurveTo(-74, tipY + 40, -112, tipY + 38);
+      g.quadraticCurveTo(-92, tipY + 58, -110, tipY + 82);
+      g.quadraticCurveTo(-80, tipY + 78, -72, tipY + 104);
+      g.quadraticCurveTo(-46, by - 30, -22, by - 8);
+      g.fill(); ink();
+      g.strokeStyle = vein; g.lineWidth = 2.6;
+      for (const [vx, vy] of [[-112, tipY + 38], [-110, tipY + 82], [-72, tipY + 104]]) { g.beginPath(); g.moveTo(-58 + o * 10, tipY); g.quadraticCurveTo((vx - 58) / 2, (vy + tipY) / 2 - 8, vx, vy); g.stroke(); }
+    };
+    wing(1, '#4a2a2c', 'rgba(20,14,14,0.45)');
     // nohy
-    ctx.fillStyle = body;
-    ctx.fillRect(bx - 40, by + 20, 18, a.y - by - 20);
-    ctx.fillRect(bx + 22, by + 20, 18, a.y - by - 20);
-    // tři krky s hlavami
-    const strikeK = a.st === 'strike' ? Math.sin(Math.min(1, a.t / 16) * Math.PI / 2) * (a.t < 20 ? 1 : Math.max(0, 1 - (a.t - 20) / 12)) : 0;
-    const hurtK = a.st === 'hurt' ? Math.sin(Math.min(1, a.t / 20) * Math.PI) : 0;
-    const active = Math.floor(a.cd / 7) % 3; // která hlava útočí
-    for (let i = 0; i < 3; i++) {
-      const base = [-40, 0, 40][i];
-      const isAct = a.st === 'strike' && i === active;
-      const sway = Math.sin(f / 18 + i * 2) * 8;
-      const reachX = d * (60 + (isAct ? 70 * strikeK : 0) - hurtK * 20);
-      const hx = bx + d * 40 + reachX + base * 0.3 * d;
-      const hy = by - 70 + base + sway + (isAct ? 30 * strikeK : 0) + k * (80 + i * 10);
-      ctx.strokeStyle = body;
-      ctx.lineWidth = 13;
-      ctx.beginPath();
-      ctx.moveTo(bx + d * 40, by - 15);
-      ctx.quadraticCurveTo(bx + d * 50, hy + 10, hx, hy);
-      ctx.stroke();
-      // hlava
-      ctx.fillStyle = body;
-      ctx.beginPath();
-      ctx.ellipse(hx + d * 8, hy, 17, 11, 0, 0, Math.PI * 2);
-      ctx.fill();
-      // tlama
-      const jaw = isAct ? 0.5 * strikeK : 0.1;
-      ctx.fillStyle = '#6a1a12';
-      ctx.beginPath();
-      ctx.moveTo(hx + d * 8, hy + 2);
-      ctx.lineTo(hx + d * 28, hy - 2 - jaw * 10);
-      ctx.lineTo(hx + d * 28, hy + 6 + jaw * 14);
-      ctx.fill();
-      // oko a rohy
-      ctx.fillStyle = dead ? '#333' : '#ffdf3a';
-      ctx.fillRect(hx + d * 10 - 2, hy - 6, 4, 3);
-      ctx.strokeStyle = '#d6cfb4';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(hx - d * 2, hy - 8);
-      ctx.lineTo(hx - d * 12, hy - 20);
-      ctx.stroke();
-      if (isAct && strikeK > 0.6 && !dead) {
-        ctx.fillStyle = 'rgba(255,140,30,0.8)';
-        ctx.beginPath();
-        ctx.ellipse(hx + d * 40, hy + 4, 14, 6, 0, 0, Math.PI * 2);
-        ctx.fill();
+    const leg = (x: number, col: string) => {
+      g.fillStyle = C(col);
+      g.beginPath(); g.ellipse(x, by + 24, 19, 25 - k * 8, 0.2, 0, 7); g.fill(); ink();
+      g.beginPath(); g.moveTo(x - 7, by + 34); g.lineTo(x - 5, -5); g.quadraticCurveTo(x + 4, -11, x + 22, 0); g.lineTo(x - 11, 0); g.lineTo(x - 13, -8); g.lineTo(x + 5, by + 34); g.fill(); ink();
+      g.fillStyle = '#e8dcb8';
+      for (let i = 0; i < 3; i++) { g.beginPath(); g.moveTo(x + 8 + i * 6, -3); g.lineTo(x + 15 + i * 6, 0.5); g.lineTo(x + 7 + i * 6, 0.5); g.fill(); }
+    };
+    leg(-28, '#294b31'); leg(34, '#294b31');
+    // trup
+    const bg = g.createLinearGradient(0, by - 44, 0, by + 40);
+    bg.addColorStop(0, C('#5f9a58')); bg.addColorStop(0.55, C('#3c6d42')); bg.addColorStop(1, C('#24452e'));
+    g.fillStyle = bg;
+    g.beginPath(); g.ellipse(0, by, 70 + br, 40 - k * 6 + br, -0.06, 0, 7); g.fill(); ink();
+    g.save();
+    g.beginPath(); g.ellipse(0, by, 69, 39 - k * 6, -0.06, 0, 7); g.clip();
+    g.fillStyle = C('#d9b96a');
+    g.beginPath(); g.ellipse(20, by + 34, 58, 24, -0.1, 0, 7); g.fill();
+    g.strokeStyle = 'rgba(90,60,20,0.45)'; g.lineWidth = 1.4;
+    for (let i = 0; i < 8; i++) { g.beginPath(); g.arc(-22 + i * 13, by + 8, 34, 0.9, 2.1); g.stroke(); }
+    g.strokeStyle = 'rgba(15,35,20,0.35)'; g.lineWidth = 1;
+    for (let r = 0; r < 5; r++) for (let i = 0; i < 13; i++) { g.beginPath(); g.arc(-66 + i * 11 + (r % 2) * 5.5, by - 34 + r * 9, 5, 0.3, 2.8); g.stroke(); }
+    g.restore();
+    leg(-14, '#3c6d42'); leg(48, '#3c6d42');
+    wing(0, '#7a3a34', 'rgba(35,12,12,0.5)');
+    // tři krky; útočí vždy jedna hlava
+    const strike = a.st === 'strike' ? (a.t < 10 ? -0.28 * Math.sin((a.t / 10) * Math.PI * 0.5) : a.t < 16 ? (a.t - 10) / 6 : a.t < 21 ? 1 : Math.max(0, 1 - (a.t - 21) / 11)) : 0;
+    const hurt = a.st === 'hurt' ? Math.sin(clamp(a.t / 20) * Math.PI) : 0;
+    const active = Math.floor(a.cd / 7) % 3;
+    for (const i of [0, 2, 1]) {
+      const act = a.st === 'strike' && i === active ? strike : 0;
+      const sway = Math.sin(f / 21 + i * 2.1) * 6 * (1 - k);
+      const sx = 46 - i * 5, sy = by - 20 + i * 5;
+      const hx = 96 + [-12, 6, 14][i] + act * 36 - hurt * 18 + Math.cos(f / 27 + i) * 4 * (1 - k) + k * 20;
+      const rest = [-152, -118, -84][i];
+      const hy = rest + (-62 - rest) * Math.max(0, act) * 0.85 + sway + hurt * -8 + k * (-14 - rest + i * 2 - 8);
+      // krk jako zužující se pás
+      const n = 14;
+      const L: [number, number][] = [], R: [number, number][] = [];
+      const c1: [number, number] = [sx + 34, sy - 34 - (2 - i) * 16 + k * 50], c2: [number, number] = [hx - 46, hy - 6 + (i === 0 ? 10 : 0)];
+      const at = (t: number): [number, number] => { const u = 1 - t; return [u * u * u * sx + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t * t * t * hx, u * u * u * sy + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t * t * t * hy]; };
+      for (let q = 0; q <= n; q++) {
+        const [px, py] = at(q / n), [qx, qy] = at(Math.min(1, q / n + 0.02)), [ox, oy] = at(Math.max(0, q / n - 0.02));
+        const an = Math.atan2(qy - oy, qx - ox), wd = 13.5 - 6.5 * (q / n);
+        L.push([px + Math.sin(an) * wd, py - Math.cos(an) * wd]); R.push([px - Math.sin(an) * wd, py + Math.cos(an) * wd]);
       }
+      g.fillStyle = C(['#3a6a40', '#4a8049', '#569153'][i]);
+      g.beginPath(); L.forEach((q, m) => (m ? g.lineTo(...q) : g.moveTo(...q))); [...R].reverse().forEach((q) => g.lineTo(...q)); g.fill(); ink();
+      // břišní pláty a hřeben
+      g.strokeStyle = C('#d9b96a'); g.lineWidth = 3;
+      g.beginPath(); R.forEach(([px, py], m) => { if (m) { g.moveTo(px, py); g.lineTo(px + (L[m][0] - px) * 0.28, py + (L[m][1] - py) * 0.28); } }); g.stroke();
+      g.fillStyle = C('#a3402f');
+      for (let m = 1; m < n; m += 2) { const [px, py] = L[m], [qx, qy] = L[m + 1]; g.beginPath(); g.moveTo(px, py); g.lineTo((px + qx) / 2 + (px - R[m][0]) * 0.45, (py + qy) / 2 + (py - R[m][1]) * 0.45); g.lineTo(qx, qy); g.fill(); }
+      // hlava
+      g.save(); g.translate(hx, hy); g.rotate(0.08 + act * 0.25 + k * 0.3 + sway * 0.012);
+      const jaw = 0.12 + Math.max(0, act) * 0.55 + (dead ? 0.1 : 0);
+      g.save(); g.rotate(jaw);
+      g.fillStyle = C('#2f5a38'); g.beginPath(); g.moveTo(-8, 3); g.quadraticCurveTo(12, 13, 31, 5); g.lineTo(29, 2); g.lineTo(-4, -2); g.fill(); ink();
+      g.fillStyle = '#f3ecd6'; for (let q = 0; q < 5; q++) { g.beginPath(); g.moveTo(9 + q * 4.4, 4.4); g.lineTo(11 + q * 4.4, -1); g.lineTo(13 + q * 4.4, 4.2); g.fill(); }
+      g.restore();
+      g.strokeStyle = C('#e6d9b4'); g.lineCap = 'round';
+      for (const [hh, wl] of [[-21, 3.6], [-15, 2.6]]) { g.lineWidth = wl; g.beginPath(); g.moveTo(-5, -7); g.quadraticCurveTo(-16, -12, -24, hh); g.stroke(); }
+      g.fillStyle = C(['#457a49', '#56904f', '#66a35c'][i]);
+      g.beginPath(); g.moveTo(-12, 2); g.quadraticCurveTo(-12, -11, 1, -12); g.quadraticCurveTo(9, -12, 14, -6); g.quadraticCurveTo(25, -8, 34, -3); g.quadraticCurveTo(36, 2, 31, 4); g.quadraticCurveTo(12, 3, 4, 6); g.quadraticCurveTo(-8, 8, -12, 2); g.fill(); ink();
+      g.fillStyle = '#f3ecd6'; for (let q = 0; q < 5; q++) { g.beginPath(); g.moveTo(12 + q * 4.4, 3); g.lineTo(14 + q * 4.4, 8); g.lineTo(16 + q * 4.4, 3.2); g.fill(); }
+      g.fillStyle = '#1c120d'; g.beginPath(); g.ellipse(30, -2.4, 1.5, 1, 0, 0, 7); g.fill();
+      if (dead) { g.strokeStyle = '#1c120d'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(3, -5); g.lineTo(9, -5); g.stroke(); }
+      else { g.fillStyle = '#ffd23c'; g.beginPath(); g.ellipse(6, -5.4, 3.5, 2.5, 0.2, 0, 7); g.fill(); g.fillStyle = '#1c0d08'; g.beginPath(); g.ellipse(6.8, -5.4, 0.9, 2.3, 0, 0, 7); g.fill(); g.fillStyle = C('#2f5a38'); g.beginPath(); g.moveTo(1, -9); g.lineTo(11, -6.6); g.lineTo(2, -6); g.fill(); }
+      if (act > 0.55 && !dead) {
+        for (let q = 0; q < 7; q++) {
+          const m = ((f * 0.09 + q / 7) % 1);
+          g.fillStyle = `rgba(255,${200 - m * 130},${70 - m * 50},${(1 - m) * 0.85})`;
+          g.beginPath(); g.arc(34 + m * 34, 5 + Math.sin(q * 2.4 + f * 0.3) * m * 9 + m * 5, 3 + m * 7, 0, 7); g.fill();
+        }
+      }
+      g.restore();
     }
-    ctx.restore();
+    g.restore();
   }
 
   // ── stavový řádek ─────────────────────────────────────────────
   hud(w: World, timeLeft: number, msg: string | null, enemy: Actor | null) {
-    const ctx = this.ctx;
+    const g = this.ctx;
     const y0 = VIEW_H;
-    ctx.fillStyle = '#07060b';
-    ctx.fillRect(0, y0, VIEW_W, HUD_H);
+    const gr = g.createLinearGradient(0, y0, 0, y0 + HUD_H);
+    gr.addColorStop(0, '#1d1720'); gr.addColorStop(1, '#0c090f');
+    g.fillStyle = gr;
+    g.fillRect(0, y0, VIEW_W, HUD_H);
+    g.fillStyle = 'rgba(214,171,66,0.55)';
+    g.fillRect(0, y0, VIEW_W, 1);
     const p = w.player;
-    for (let i = 0; i < p.maxHp; i++) this.heart(10 + i * 16, y0 + 7, i < p.hp, '#e0303e');
+    for (let i = 0; i < p.maxHp; i++) this.heart(17 + i * 17, y0 + 14, i < p.hp, '#e23a46');
     if (enemy && enemy.st !== 'dead') {
-      for (let i = 0; i < enemy.hp; i++) this.heart(VIEW_W - 22 - i * 16, y0 + 7, true, enemy.kind === 'drak' ? '#6fbf4a' : '#5a8ad6');
+      for (let i = 0; i < enemy.hp; i++) this.heart(VIEW_W - 17 - i * 17, y0 + 14, true, enemy.kind === 'drak' ? '#6fbf4a' : '#5a8ad6');
     }
-    ctx.font = '600 14px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    if (msg) {
-      ctx.fillStyle = '#efe6cf';
-      ctx.fillText(msg, VIEW_W / 2, y0 + HUD_H / 2 + 1);
-    } else {
-      const m = Math.ceil(timeLeft / 3600);
-      ctx.fillStyle = m <= 5 ? '#ff8a6a' : '#8f8672';
-      ctx.fillText(`${w.index + 1}. ${w.def.name}  ·  zbývá ${m} min`, VIEW_W / 2, y0 + HUD_H / 2 + 1);
-    }
+    g.font = '600 13px ui-serif, Georgia, serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    const m = Math.ceil(timeLeft / 3600);
+    g.fillStyle = msg ? '#f6ead0' : m <= 5 ? '#ff8a6a' : '#a89a80';
+    g.fillText(msg ?? `${w.index + 1}. ${w.def.name}  ·  zbývá ${m} min`, VIEW_W / 2, y0 + HUD_H / 2 + 1);
+    g.textBaseline = 'alphabetic';
   }
 
   private heart(x: number, y: number, full: boolean, color: string) {
-    const ctx = this.ctx;
-    ctx.beginPath();
-    ctx.moveTo(x + 6, y + 12);
-    ctx.lineTo(x, y + 2);
-    ctx.lineTo(x + 12, y + 2);
-    ctx.closePath();
-    if (full) {
-      ctx.fillStyle = color;
-      ctx.fill();
-    } else {
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-    }
+    const g = this.ctx;
+    g.beginPath();
+    g.moveTo(x, y + 5.5);
+    g.bezierCurveTo(x - 9, y - 1, x - 5.5, y - 7.5, x, y - 3);
+    g.bezierCurveTo(x + 5.5, y - 7.5, x + 9, y - 1, x, y + 5.5);
+    g.fillStyle = full ? color : 'rgba(255,255,255,0.06)';
+    g.fill();
+    g.strokeStyle = full ? 'rgba(0,0,0,0.4)' : 'rgba(255,255,255,0.25)';
+    g.lineWidth = 1;
+    g.stroke();
+    if (full) { g.fillStyle = 'rgba(255,255,255,0.45)'; g.beginPath(); g.ellipse(x - 2.6, y - 2.6, 1.5, 1.1, -0.6, 0, 7); g.fill(); }
   }
 }
-
-export { colOf };
