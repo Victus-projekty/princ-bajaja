@@ -5,7 +5,7 @@
 // takže chodidla při chůzi neklouzají a dlaně při šplhání drží římsu.
 // Mezi stavy se póza vždy plynule prolíná z té, ve které postava právě byla.
 
-import type { Actor } from './game.ts';
+import { strikeTiming, type Actor } from './game.ts';
 
 // ── póza ────────────────────────────────────────────────────────
 const NEUTRAL = {
@@ -190,20 +190,51 @@ function targetPose(a: Actor, phase: number, life: number): Pose {
       });
     }
     case 'strike': {
-      const hit = a.kind === 'hrac' ? 9 : 11;
-      const wind = pose({ ...STANCE, hipX: -4, hipY: 39, lean: -0.1, shF: 0.15, elF: 1.65, sword: -0.25, shB: -0.7 });
-      const lunge = pose({ hipX: 9, hipY: 33, lean: 0.32, head: -0.2, fFx: 33, fBx: -17, fBr: 0.45, shF: 1.5, elF: 0.06, shB: -1.35, elB: -0.25, sword: 0 });
-      return keyed([[0, STANCE], [hit - 4, wind], [hit, lunge], [hit + 3, lunge], [22, STANCE]], t);
+      const { hit, end } = strikeTiming(a.kind);
+      if (a.combo === 1) {
+        // sek shora: nápřah nad hlavou, váha padá za čepelí
+        const wind = pose({ ...STANCE, hipX: -5, hipY: 44, lean: -0.2, head: 0.1, fFx: 11, shF: 2.55, elF: 0.75, sword: 0.95, shB: -0.5, elB: -0.6 });
+        const cut = pose({ hipX: 8, hipY: 36, lean: 0.34, head: -0.2, fFx: 28, fBx: -16, fBr: 0.45, shF: 1.6, elF: 0.12, sword: 0.12, shB: -1.2, elB: -0.3 });
+        const past = pose({ ...cut, hipY: 34, lean: 0.46, shF: 0.85, elF: 0.2, sword: 0.1 });
+        return keyed([[0, STANCE], [hit - 4, wind], [hit, cut], [hit + 4, past], [end, STANCE]], t);
+      }
+      if (a.combo === 2) {
+        // sek zdola: tělo se stočí a rozvine vzhůru
+        const wind = pose({ ...STANCE, hipX: -3, hipY: 36, lean: 0.24, head: -0.2, shF: -0.55, elF: 0.5, sword: -0.15, shB: 0.2, elB: 0.5 });
+        const cut = pose({ hipX: 7, hipY: 39, lean: 0.12, fFx: 27, fBx: -15, fBr: 0.4, shF: 1.42, elF: 0.08, sword: 0.08, shB: -1.0, elB: -0.4 });
+        const past = pose({ ...cut, hipY: 43, lean: -0.08, shF: 2.25, elF: 0.3, sword: 0.35 });
+        return keyed([[0, STANCE], [hit - 4, wind], [hit, cut], [hit + 4, past], [end, STANCE]], t);
+      }
+      const wind = pose({ ...STANCE, hipX: -5, hipY: 40, lean: -0.1, shF: 0.1, elF: 1.7, sword: -0.25, shB: -0.7 });
+      const lunge = pose({ hipX: 9, hipY: 34, lean: 0.32, head: -0.2, fFx: 32, fBx: -16, fBr: 0.45, shF: 1.5, elF: 0.06, shB: -1.35, elB: -0.25, sword: 0 });
+      return keyed([[0, STANCE], [hit - 4, wind], [hit, lunge], [hit + 3, lunge], [end, STANCE]], t);
     }
     case 'block':
       return pose({ ...STANCE, hipX: -3, hipY: 38, lean: -0.12, shF: 1.35, elF: 0.95, sword: 0.62 });
-    case 'hurt':
-      return mix(STANCE, pose({ hipX: -7, hipY: 40, lean: -0.42, head: 0.35, fFx: 14, fFy: 2, fBx: -16, shF: 0.5, elF: 0.3, shB: -1.3, elB: 0.5, sword: -0.6 }), Math.sin(clamp(t / 18) * Math.PI));
-    case 'recoil':
-      return mix(STANCE, pose({ ...STANCE, hipX: -5, lean: -0.24, shF: 2.0, elF: 0.6, sword: 0.6 }), Math.sin(clamp(t / 18) * Math.PI));
+    case 'hurt': {
+      // rána trhne tělem naráz, narovnává se pomalu
+      const k = t < 4 ? smooth(t / 4) : 1 - smooth((t - 5) / 14);
+      const hit = [
+        pose({ hipX: -8, hipY: 38, lean: 0.5, head: 0.35, fFx: 13, fBx: -15, shF: 0.55, elF: 0.6, shB: 0.75, elB: 1.1, sword: -0.7 }),
+        pose({ hipX: -5, hipY: 38, lean: -0.46, head: -0.7, fFx: 15, fBx: -16, shF: 0.3, elF: 0.2, shB: -1.5, elB: 0.4, sword: -0.5 }),
+        pose({ hipX: -7, hipY: 41, lean: -0.3, head: 0.5, fFx: 12, fBx: -17, shF: 1.9, elF: 0.7, shB: -1.9, elB: 0.2, sword: 0.7 }),
+      ][a.combo % 3];
+      return mix(STANCE, hit, k);
+    }
+    case 'recoil': {
+      const k = t < 3 ? smooth(t / 3) : 1 - smooth((t - 5) / 13);
+      return mix(STANCE, pose({ ...STANCE, hipX: -6, lean: -0.26, head: 0.1, fBx: -17, shF: 2.2, elF: 0.7, sword: 0.7, shB: -1.3 }), k);
+    }
     case 'dead': {
       if (a.death === 'impale') return pose({ hipY: 25, lean: -1.25, head: 0.5, fFx: 22, fFy: 6, fFr: -0.4, fBx: 14, fBy: 1, shF: -0.5, elF: -0.3, shB: -0.9, elB: 0.2, sword: 0.3 });
       if (a.death === 'fall') return pose({ hipX: -8, hipY: 7, lean: 1.5, head: 0.1, fFx: -48, fFy: 2, fFr: 1.3, fBx: -44, fBy: 1, fBr: 1.3, shF: 1.6, elF: 0.5, shB: 1.2, elB: -0.5, sword: 0.1 });
+      if (a.combo === 0) {
+        // bodnutí: chytne se za ránu, klesne na kolena a padne dopředu
+        const clutch = pose({ hipX: -5, hipY: 38, lean: 0.55, head: 0.5, fFx: 8, fBx: -9, shF: 0.35, elF: 1.5, shB: 0.45, elB: 1.4 });
+        const kneel = pose({ hipX: 0, hipY: 23, lean: 0.5, head: 0.7, fFx: -14, fFy: 2, fFr: 1.2, fBx: -20, fBy: 2, fBr: 1.3, shF: 0.3, elF: 1.4, shB: 0.4, elB: 1.3 });
+        const face = pose({ hipX: 4, hipY: 7, lean: 1.52, head: 0.05, fFx: -37, fFy: 1, fFr: 1.3, fBx: -33, fBy: 1, fBr: 1.3, shF: 2.3, elF: -0.5, shB: 1.2, elB: 0.5 });
+        return keyed([[0, pose({ hipY: 43 })], [8, clutch], [26, kneel], [40, kneel], [54, face]], a.deadT);
+      }
       const knees = pose({ hipX: -4, hipY: 26, lean: 0.25, head: 0.5, fFx: 6, fBx: -24, fBy: 3, fBr: 1.2, shF: 0.2, elF: 0.3, shB: 0.1, elB: 0.3, sword: 0.9 });
       const flat = pose({ hipX: -6, hipY: 7, lean: -1.5, head: -0.1, fFx: 36, fFy: 1, fFr: -0.7, fBx: 28, fBy: 1, fBr: -0.5, shF: -1.15, elF: 0.2, shB: -1.9, elB: 0.2, sword: 0.1 });
       return keyed([[0, pose({ hipY: 42, lean: -0.15 })], [14, knees], [34, flat]], a.deadT);
@@ -226,7 +257,11 @@ const BLEND: Partial<Record<Actor['st'], number>> = {
 
 const ARMED = new Set(['draw', 'fight', 'fstep', 'strike', 'block', 'hurt', 'recoil']);
 
+/** Stavy, ve kterých chodidla drží na zemi a přešlapují. */
+const PLANTED = new Set(['stand', 'idle', 'crouch', 'drink', 'land', 'draw', 'fight', 'strike', 'block', 'hurt', 'recoil']);
+
 interface Pt { x: number; y: number }
+interface Foot { x: number; sx: number; sy: number; t: number; on: boolean }
 
 interface Snapshot { x: number; y: number; face: number; pose: Pose; cloth: Pt[] }
 
@@ -240,6 +275,16 @@ export class Rig {
   private phase = 0;
   private life = Math.random() * 400;
   private vel: Pt[] = [];
+  /** pružiny těla: náklon trupu setrvačností a propad kyčlí při dopadu */
+  private leanO = 0; private leanV = 0;
+  private sink = 0; private sinkV = 0;
+  private lastDx = 0; private lastVy = 0;
+  private breath = 0; private effort = 0;
+  /** chodidla ve stoji drží na místě a přesouvají se krokem */
+  private feet: [Foot, Foot] | null = null;
+  wounds = 0;
+  bloody = 0;
+  dropped = false;
   prev: Snapshot;
   cur: Snapshot;
   trail: Pt[][] = [];
@@ -250,6 +295,48 @@ export class Rig {
     this.prev = s;
     this.cur = s;
     this.vel = s.cloth.map(() => ({ x: 0, y: 0 }));
+  }
+
+  /** Náraz do těla (kladný = dopředu ve směru pohledu). */
+  jolt(lean: number, sink = 0) {
+    this.leanV += lean;
+    this.sinkV -= sink;
+  }
+
+  /** Čas stojí (zásah): nic se neposouvá ani mezi snímky. */
+  hold() {
+    this.prev = this.cur;
+  }
+
+  private plant(a: Actor, p: Pose, face: number, old: Snapshot) {
+    if (!PLANTED.has(a.st) || Math.abs(face) < 0.6) { this.feet = null; return; }
+    if (!this.feet) {
+      const o = old.pose;
+      const mk = (u: number, h: number): Foot => {
+        const x = old.x + u * old.face;
+        return h > 1.5 ? { x, sx: x, sy: h, t: 0, on: false } : { x, sx: x, sy: 0, t: 0, on: true };
+      };
+      this.feet = [mk(o.fFx, o.fFy), mk(o.fBx, o.fBy)];
+    }
+    const quick = a.st === 'strike' || a.st === 'hurt' || a.st === 'recoil' || a.st === 'land';
+    const dur = quick ? 5 : 8;
+    const want = [a.x + p.fFx * face, a.x + p.fBx * face];
+    this.feet.forEach((f, i) => {
+      const other = this.feet![1 - i];
+      const d = Math.abs(want[i] - f.x);
+      if (f.on && (d > 26 || (d > (quick ? 4 : 5.5) && other.on))) { f.on = false; f.sx = f.x; f.sy = 0; f.t = 0; }
+      let y = 0;
+      if (!f.on) {
+        f.t++;
+        const q = Math.min(1, f.t / dur);
+        f.x = lerp(f.sx, want[i], smooth(q));
+        y = f.sy * (1 - q) + Math.sin(q * Math.PI) * clamp(Math.abs(want[i] - f.sx) * 0.28, 1, 6);
+        if (q >= 1) f.on = true;
+      }
+      const u = (f.x - a.x) / face;
+      if (i === 0) { p.fFx = u; p.fFy = Math.max(p.fFy, y); if (y > 0.5) p.fFr += 0.25; }
+      else { p.fBx = u; p.fBy = Math.max(p.fBy, y); if (y > 0.5) p.fBr += 0.35; }
+    });
   }
 
   /** Jeden herní snímek. */
@@ -287,6 +374,42 @@ export class Rig {
       if (this.blend >= this.blendDur) this.from = null;
       else p = mix(this.from, p, smooth(this.blend / this.blendDur));
     }
+
+    // setrvačnost: trup se opožďuje za nohama, dopad propadne do kolen, po námaze se dýchá zhluboka
+    p = { ...p };
+    const ax = jumped ? 0 : (dx - this.lastDx) * a.dir;
+    this.lastDx = dx;
+    const airborne = a.st === 'jump' || a.st === 'fall';
+    if (!airborne && this.lastVy > 3) this.sinkV -= Math.min(5.5, this.lastVy * (a.st === 'land' && a.landDur > 10 ? 0.2 : 0.5));
+    this.lastVy = airborne ? a.vy : 0;
+    this.leanV = (this.leanV + clamp(ax, -2, 2) * 0.03 - this.leanO * 0.13) * 0.8;
+    this.leanO = clamp(this.leanO + this.leanV, -0.4, 0.4);
+    this.sinkV = (this.sinkV - this.sink * 0.17) * 0.76;
+    this.sink = clamp(this.sink + this.sinkV, -15, 3);
+    const busy = a.st === 'run' || a.st === 'climb' || a.st === 'strike' || a.st === 'fstep' || airborne;
+    this.effort = clamp(this.effort + (busy ? 0.005 : -0.0022));
+    this.breath += 0.045 + this.effort * 0.1;
+    if (a.st !== 'dead' && a.st !== 'hang' && a.st !== 'climb' && a.st !== 'climbDown') {
+      p.lean += this.leanO;
+      p.head -= this.leanO * 0.7;
+      p.hipY += this.sink;
+      if (a.st === 'stand' || a.st === 'fight' || a.st === 'idle') {
+        const b = Math.sin(this.breath) * this.effort;
+        p.lean += 0.05 * this.effort + b * 0.035;
+        p.hipY += b * 0.8;
+        p.shF += b * 0.05;
+        p.shB -= b * 0.05;
+      }
+    }
+    // zraněný se hrbí
+    if (this.wounds && (a.st === 'stand' || a.st === 'idle' || a.st === 'fight')) {
+      const h = clamp(1 - a.hp / a.maxHp) * 0.16;
+      p.lean += h;
+      p.hipY -= h * 14;
+    }
+    if (jumped) this.feet = null;
+    this.plant(a, p, face, old);
+    if (this.bloody > 0) this.bloody -= 0.0016;
 
     // látka (šátek, plášť): řetízek bodů s tíhou a odporem vzduchu
     const neck = joints(a.x, a.y, face, p).neck;
@@ -578,7 +701,7 @@ function drawHead(g: Ctx, h: Pt, look: Look, face: number, tilt: number, flash: 
   g.restore();
 }
 
-function drawSword(g: Ctx, hand: Pt, tip: Pt) {
+export function drawSword(g: Ctx, hand: Pt, tip: Pt, blood = 0) {
   const dx = tip.x - hand.x, dy = tip.y - hand.y;
   const d = Math.hypot(dx, dy) || 1;
   g.save();
@@ -592,6 +715,12 @@ function drawSword(g: Ctx, hand: Pt, tip: Pt) {
   g.fill();
   g.fillStyle = '#93a0b5';
   g.fillRect(4, 0.1, d - 9, 1);
+  if (blood > 0) {
+    g.fillStyle = `rgba(150,14,18,${clamp(blood)})`;
+    g.beginPath();
+    g.moveTo(d - 18, -1.3); g.quadraticCurveTo(d - 13, 0.6, d - 9, -0.4); g.lineTo(d - 5, 1.2); g.lineTo(d, 0); g.lineTo(d - 5, -1.2);
+    g.fill();
+  }
   g.fillStyle = '#d3a93f';
   g.beginPath();
   g.roundRect(1.6, -6, 2.6, 12, 1.2);
@@ -602,7 +731,7 @@ function drawSword(g: Ctx, hand: Pt, tip: Pt) {
   g.restore();
 }
 
-export interface DrawOpts { alpha?: number; flash?: boolean; armed?: boolean; sheathed?: boolean; bottle?: string }
+export interface DrawOpts { alpha?: number; flash?: boolean; armed?: boolean; sheathed?: boolean; bottle?: string; wounds?: number; bloody?: number }
 
 /** Nakreslí postavu v zadané póze. */
 export function drawFigure(g: Ctx, s: Snapshot, look: Look, o: DrawOpts = {}) {
@@ -683,6 +812,13 @@ export function drawFigure(g: Ctx, s: Snapshot, look: Look, o: DrawOpts = {}) {
   g.moveTo(l0.x, l0.y);
   g.quadraticCurveTo(l1.x, l1.y, l2.x, l2.y);
   g.stroke();
+  // rány prosakují látkou
+  for (let i = 0; i < Math.min(4, o.wounds ?? 0); i++) {
+    const [al, out, r] = [[17, 3.2, 3.4], [23, -1, 3], [9, 1.5, 3.6], [14, -3.5, 2.8]][i];
+    const q0 = T(al, out), q1 = T(al - 7 - i, out + 0.6);
+    g.fillStyle = 'rgba(128,10,16,0.88)';
+    limb(g, q0, q1, r, 1.1);
+  }
   // pásek
   g.strokeStyle = c('#2e2019');
   g.lineWidth = 3.2;
@@ -719,7 +855,7 @@ export function drawFigure(g: Ctx, s: Snapshot, look: Look, o: DrawOpts = {}) {
   drawHead(g, j.head, look, face, p.lean * 0.55 + p.head * 0.6, !!o.flash);
 
   // meč a přední ruka
-  if (o.armed) drawSword(g, j.handF, j.tip);
+  if (o.armed) drawSword(g, j.handF, j.tip, o.bloody);
   part(g, j.shoulder, j.elbF, 4.6, 4.4, c(look.sleeve));
   part(g, j.elbF, j.handF, 4.4, 3, c(look.sleeve));
   g.fillStyle = c(look.head === 'hrnec' ? look.metal! : look.skin);
@@ -751,7 +887,7 @@ export function drawFigure(g: Ctx, s: Snapshot, look: Look, o: DrawOpts = {}) {
 export function drawActor(g: Ctx, a: Actor, rig: Rig, k: number) {
   const look = a.kind === 'hrac' ? BAJAJA : a.kind === 'rytir' ? RYTIR : STRAZ;
   const s = rig.at(k);
-  const armed = (a.sword && ARMED.has(a.st)) || (a.st === 'dead' && a.kind !== 'hrac') || (a.st === 'drink' && a.aux === 47 && a.t > 20 && a.t < 50);
+  const armed = (a.sword && ARMED.has(a.st)) || (a.st === 'drink' && a.aux === 47 && a.t > 20 && a.t < 50);
   if (rig.trail.length > 1 && a.st === 'strike') {
     // stopa čepele
     for (let i = 1; i < rig.trail.length; i++) {
@@ -767,8 +903,9 @@ export function drawActor(g: Ctx, a: Actor, rig: Rig, k: number) {
   }
   const bottles: Record<number, string> = { 43: '#e0303e', 38: '#3ccf5a', 37: '#4a6cff' };
   const o: DrawOpts = {
-    flash: a.hitFlash > 0 && a.hitFlash % 6 < 3,
     armed,
+    wounds: a.kind === 'hrac' ? Math.min(rig.wounds, a.maxHp - a.hp) : rig.wounds,
+    bloody: rig.bloody,
     sheathed: a.sword && !armed && a.kind === 'hrac',
     bottle: a.st === 'drink' && a.t >= 20 && a.t < 48 ? bottles[a.aux] : undefined,
   };

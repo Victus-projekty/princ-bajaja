@@ -60,6 +60,27 @@ export interface Actor {
   /** jak zemřel – kvůli kresbě */
   death?: 'fall' | 'impale' | 'cut' | 'sword';
   hitFlash: number;
+  /** doznívající náraz (px za snímek) – odhození po zásahu nebo odraženém úderu */
+  kx: number;
+  /** druh úderu 0 bodnutí, 1 sek shora, 2 sek zdola; u zasaženého druh rány */
+  combo: number;
+  /** další úder stisknutý už během předchozího */
+  queued: boolean;
+}
+
+/** Okamžik zásahu a konec úderu ve snímcích; stráže se napřahují déle, aby se dalo krýt. */
+export function strikeTiming(kind: ActorKind): { hit: number; end: number } {
+  return kind === 'hrac' ? { hit: 9, end: 22 } : kind === 'drak' ? { hit: 16, end: 32 } : { hit: 17, end: 31 };
+}
+
+/** Náraz pro kresbu: krev, jiskry, reakce těla. target −1 = hráč, jinak pořadí strážného. */
+export interface Impact {
+  kind: 'blood' | 'clang';
+  x: number;
+  y: number;
+  dir: number;
+  target: number;
+  fatal: boolean;
 }
 
 interface Gate { c: number; r: number; group: string; open: number; timer: number; stuck: boolean }
@@ -89,7 +110,7 @@ function newActor(kind: ActorKind, x: number, row: number, dir: 1 | -1): Actor {
   return {
     kind, x, y: FY(row), dir, vx: 0, vy: 0, st: kind === 'hrac' ? 'stand' : 'idle', t: 0,
     hp: 3, maxHp: 3, row, fallStartRow: row, hangC: 0, hangR: 0, sword: kind !== 'hrac',
-    aux: 0, landDur: 0, skill: 0, cd: 60, noDraw: 0, alert: false, deadT: 0, hitFlash: 0,
+    aux: 0, landDur: 0, skill: 0, cd: 60, noDraw: 0, alert: false, deadT: 0, hitFlash: 0, kx: 0, combo: 0, queued: false,
   };
 }
 
@@ -111,6 +132,10 @@ export class World {
   player: Actor;
   enemies: Actor[] = [];
   events: Sfx[] = [];
+  impacts: Impact[] = [];
+  /** krátké zastavení času při zásahu, aby byl úder cítit */
+  freeze = 0;
+  private buffered: Partial<Input> = {};
   frame = 0;
   /** úroveň dokončena (hráč prošel dveřmi) */
   done = false;
@@ -282,6 +307,7 @@ export class World {
     a.death = how;
     a.deadT = 0;
     this.ev(how === 'impale' ? 'impale' : how === 'cut' ? 'blade' : 'death');
+    if (how === 'impale' || how === 'cut') this.impacts.push({ kind: 'blood', x: a.x, y: a.y - (how === 'cut' ? 55 : 24), dir: 0, target: this.enemies.indexOf(a), fatal: true });
     if (a.kind === 'drak') {
       this.bossDead = true;
       this.ev('roar');
@@ -374,15 +400,44 @@ export class World {
 
   // ── hlavní krok ────────────────────────────────────────────────
   update(inp: Input, pressed: Input) {
+    if (this.freeze > 0) {
+      // stisky během zastavení se neztratí
+      this.freeze--;
+      for (const k of Object.keys(pressed) as (keyof Input)[]) if (pressed[k]) this.buffered[k] = true;
+      return;
+    }
+    pressed = { ...pressed, ...this.buffered };
+    this.buffered = {};
     this.frame++;
     if (this.shake > 0) this.shake--;
     this.updatePlayer(this.player, inp, pressed);
     for (const g of this.enemies) this.updateEnemy(g);
     this.updateMap();
     for (const a of [this.player, ...this.enemies]) {
+      this.applyKnock(a);
       if (a.hitFlash > 0) a.hitFlash--;
       if (a.st === 'dead') a.deadT++;
     }
+  }
+
+  /** Odhození: rychlé na začátku, tření ho brzdí. Může shodit i z římsy. */
+  private applyKnock(a: Actor) {
+    if (Math.abs(a.kx) < 0.12) { a.kx = 0; return; }
+    if (!this.grounded(a)) { a.kx = 0; return; }
+    if (isDead(a)) {
+      if (this.support(colOf(a.x + a.kx * 3), a.row)) this.moveH(a, a.kx);
+    } else {
+      this.moveH(a, a.kx);
+      if (!this.support(colOf(a.x), a.row)) this.startFall(a, a.kx * 0.7);
+    }
+    a.kx *= 0.8;
+  }
+
+  /** Výpad nese tělo dopředu a zase zpátky do střehu. */
+  private lunge(a: Actor) {
+    const { hit, end } = strikeTiming(a.kind);
+    const v = a.t > hit - 5 && a.t <= hit ? 1.7 : a.t > end - 8 && a.t <= end ? -1 : 0;
+    if (v && this.support(colOf(a.x + Math.sign(v) * a.dir * 20), a.row)) this.moveH(a, v * a.dir);
   }
 
   private nearestEnemy(a: Actor, maxDist: number): Actor | null {
@@ -678,7 +733,7 @@ export class World {
         }
         p.aux = 0;
         p.dir = e.x > p.x ? 1 : -1;
-        if (pr.act) { p.st = 'strike'; p.t = 0; this.ev('swing'); break; }
+        if (pr.act) { this.beginStrike(p); break; }
         if (pr.up) { p.st = 'block'; p.t = 0; break; }
         if (pr.down) { p.st = 'stand'; p.t = 0; p.noDraw = 120; break; }
         const f = p.dir > 0 ? inp.right : inp.left;
@@ -690,11 +745,19 @@ export class World {
         this.fightStep(p);
         break;
       case 'strike':
-        if (p.t === 9) this.resolveStrike(p);
-        if (p.t >= 22) { p.st = 'fight'; p.t = 0; }
+        this.lunge(p);
+        if (p.t === strikeTiming('hrac').hit) this.resolveStrike(p);
+        if (p.st !== 'strike') break;
+        if (p.t > 11) {
+          // z doznívajícího úderu jde přejít do krytu nebo navázat dalším
+          if (pr.act) p.queued = true;
+          if (pr.up) { p.st = 'block'; p.t = 0; break; }
+          if (p.queued && p.t >= 19) { this.beginStrike(p); break; }
+        }
+        if (p.t >= strikeTiming('hrac').end) { p.st = 'fight'; p.t = 0; }
         break;
       case 'block':
-        if (pr.act && p.t > 3) { p.st = 'strike'; p.t = 4; this.ev('swing'); break; }
+        if (pr.act && p.t > 3) { this.beginStrike(p); p.t = 3; break; }
         if (p.t >= 16) { p.st = 'fight'; p.t = 0; }
         break;
       case 'hurt':
@@ -726,6 +789,14 @@ export class World {
     p.vx = p.dir * 6;
     p.vy = -7.5;
     this.ev('jump');
+  }
+
+  private beginStrike(a: Actor) {
+    a.st = 'strike';
+    a.t = 0;
+    a.queued = false;
+    a.combo = a.kind === 'hrac' ? (a.combo + 1) % 3 : Math.floor(Math.random() * 3);
+    this.ev(a.kind === 'drak' ? 'roar' : 'swing');
   }
 
   private startStep(p: Actor) {
@@ -845,19 +916,22 @@ export class World {
         this.ev('clang');
         a.st = 'recoil';
         a.t = 0;
-        if (a.kind !== 'drak') this.moveH(a, -a.dir * 6);
-        if (!this.support(colOf(a.x), a.row)) this.startFall(a, -a.dir);
+        if (a.kind !== 'drak') a.kx = -a.dir * 2.2;
+        if (d.kind !== 'drak') d.kx = a.dir * (a.kind === 'drak' ? 3 : 1.3);
+        this.freeze = 3;
+        this.impacts.push({ kind: 'clang', x: (a.x + d.x) / 2, y: a.y - 66, dir: a.dir, target: this.enemies.indexOf(d), fatal: false });
         return;
       }
       this.ev('hit');
+      d.combo = a.combo;
       this.damage(d, 1, 'sword');
-      if (!isDead(d)) {
+      const fatal = isDead(d);
+      this.freeze = fatal ? 7 : 4;
+      this.impacts.push({ kind: 'blood', x: d.x - a.dir * (d.kind === 'drak' ? 0 : 4), y: d.y - [62, 72, 52][a.combo], dir: a.dir, target: this.enemies.indexOf(d), fatal });
+      if (d.kind !== 'drak') d.kx = a.dir * (fatal ? 3.4 : a.kind === 'drak' ? 4 : 2.8);
+      if (!fatal) {
         d.st = 'hurt';
         d.t = 0;
-        if (d.kind !== 'drak') {
-          this.moveH(d, a.dir * 12);
-          if (!this.support(colOf(d.x), d.row)) this.startFall(d, a.dir * 1.5);
-        }
       }
       return;
     }
@@ -912,10 +986,12 @@ export class World {
         }
         const reach = g.kind === 'drak' ? 130 : 86;
         if (dist < reach && Math.random() < 0.025 + 0.05 * g.skill) {
-          g.st = 'strike';
-          g.t = 0;
+          this.beginStrike(g);
           g.cd = 22 + Math.floor(Math.random() * (50 - 30 * g.skill));
-          this.ev(g.kind === 'drak' ? 'roar' : 'swing');
+        } else if (g.kind !== 'drak' && Math.random() < 0.02) {
+          // drobná práce nohou: stráž zkouší vzdálenost
+          const d = Math.random() < 0.5 ? 1 : -1;
+          if (dist + -d * 21 > 44 && this.support(colOf(g.x + g.dir * d * 34), g.row)) { g.st = 'fstep'; g.t = 0; g.aux = d; }
         }
         break;
       }
@@ -923,13 +999,14 @@ export class World {
         this.fightStep(g);
         break;
       case 'strike':
-        if (g.t === (g.kind === 'drak' ? 16 : 11)) this.resolveStrike(g);
-        if (g.t >= (g.kind === 'drak' ? 32 : 24)) { g.st = 'fight'; g.t = 0; }
+        if (g.kind !== 'drak') this.lunge(g);
+        if (g.t === strikeTiming(g.kind).hit) this.resolveStrike(g);
+        if (g.st === 'strike' && g.t >= strikeTiming(g.kind).end) { g.st = 'fight'; g.t = 0; }
         break;
       case 'block':
         if (g.t >= 16) {
           // po úspěšném krytí často protiútok
-          if (Math.random() < g.skill * 0.6 && dist < 90) { g.st = 'strike'; g.t = 4; this.ev('swing'); }
+          if (Math.random() < g.skill * 0.6 && dist < 90) { this.beginStrike(g); g.t = 6; }
           else { g.st = 'fight'; g.t = 0; }
         }
         break;

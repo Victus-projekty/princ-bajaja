@@ -47,6 +47,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Enter' || e.code === 'NumpadEnter') confirmPressed = true;
   if (e.code === 'Escape' || e.code === 'KeyP') menuPressed = true;
   if (e.code === 'KeyM') toggleMute();
+  if (e.code === 'KeyB' && screen === 'play') msg = { text: R.toggleBlood() ? 'Krev zapnutá' : 'Krev vypnutá', t: 90 };
   if (e.code === 'KeyR' && screen === 'play') restartLevel();
 });
 window.addEventListener('keyup', (e) => {
@@ -468,7 +469,7 @@ function drawPlay(dim = false) {
     ctx.fillText('Pauza', VIEW_W / 2, 170);
     ctx.font = `14px ui-sans-serif, system-ui, sans-serif`;
     ctx.fillStyle = '#b9ad90';
-    ctx.fillText('Esc – pokračovat  ·  R – znovu úroveň  ·  M – zvuk', VIEW_W / 2, 205);
+    ctx.fillText('Esc – pokračovat  ·  R – znovu úroveň  ·  M – zvuk  ·  B – krev', VIEW_W / 2, 205);
     ctx.fillText(`Zbývá ${Math.ceil(timeLeft / 3600)} min`, VIEW_W / 2, 230);
   }
 }

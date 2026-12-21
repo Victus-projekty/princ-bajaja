@@ -17,7 +17,7 @@ zámecké zahrady, věž, hodinová věž, katakomby, rytířský sál, klenotni
 | ↑ + směr | skok vpřed (z rozběhu delší) |
 | ↓ | přikrčení, sebrání předmětu, slezení z okraje (v souboji schová meč) |
 | Shift / mezerník | opatrný krok, chycení římsy ve skoku, úder mečem |
-| Esc · R · M | pauza · znovu úroveň · zvuk |
+| Esc · R · M · B | pauza · znovu úroveň · zvuk · krev zapnout/vypnout |
 
 Na dotykových zařízeních se zobrazí tlačítka: vlevo směry, vpravo úder a vedle něj skok (v souboji kryt).
 

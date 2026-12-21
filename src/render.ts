@@ -3,7 +3,7 @@
 
 import { FY, ROOM_H, ROOM_W, TH, TW, isItem, type Actor, type Sfx, type World } from './game';
 import type { Theme } from './levels';
-import { Rig, drawActor } from './figure';
+import { Rig, drawActor, drawSword } from './figure';
 
 export const VIEW_W = TW * ROOM_W; // 640
 export const VIEW_H = TH * ROOM_H; // 384
@@ -56,9 +56,26 @@ const clamp = (v: number, a = 0, b = 1) => Math.max(a, Math.min(b, v));
 /** Plynulé mihotání 0–1 (bez náhody, aby se neměnilo s frekvencí displeje). */
 const flicker = (t: number, s: number) => 0.5 + 0.22 * Math.sin(t * 0.21 + s) + 0.17 * Math.sin(t * 0.37 + s * 2.3) + 0.11 * Math.sin(t * 0.83 + s * 5.1);
 
-interface Particle { x: number; y: number; vx: number; vy: number; t: number; life: number; r: number; color: string; kind: 'dust' | 'spark' | 'chip' }
+interface Particle { x: number; y: number; vx: number; vy: number; t: number; life: number; r: number; color: string; kind: 'dust' | 'spark' | 'chip' | 'blood' }
+
+/** Skvrna krve: na podlaze (c, r) nebo na zadní stěně, kde pomalu stéká. */
+interface Stain { x: number; y: number; r: number; t: number; seed: number; floor: boolean; row: number }
+/** Upuštěný meč. */
+interface Dropped { x: number; y: number; vx: number; vy: number; rot: number; vr: number; rest: boolean; blood: number }
 
 export class Renderer {
+  private stains: Stain[] = [];
+  private swords: Dropped[] = [];
+  private lastFrame = -1;
+  /** krev jde vypnout (klávesa B) */
+  blood = localStorage.getItem('bajaja.krev') !== '0';
+
+  toggleBlood(): boolean {
+    this.blood = !this.blood;
+    localStorage.setItem('bajaja.krev', this.blood ? '1' : '0');
+    return this.blood;
+  }
+
   private ctx: Ctx;
   private bgCache = new Map<string, HTMLCanvasElement>();
   private rigs = new WeakMap<Actor, Rig>();
@@ -85,6 +102,9 @@ export class Renderer {
   clearCache() {
     this.bgCache.clear();
     this.parts = [];
+    this.stains = [];
+    this.swords = [];
+    this.lastFrame = -1;
   }
 
   private rig(a: Actor): Rig {
@@ -95,7 +115,24 @@ export class Renderer {
 
   // ── animace a částice (jednou za herní snímek) ────────────────
   tick(w: World, events: Sfx[]) {
-    for (const a of [w.player, ...w.enemies]) if (a.kind !== 'drak') this.rig(a).tick(a);
+    const stopped = w.frame === this.lastFrame;
+    this.lastFrame = w.frame;
+    for (const a of [w.player, ...w.enemies]) {
+      if (a.kind === 'drak') continue;
+      const rig = this.rig(a);
+      if (stopped) { rig.hold(); continue; }
+      const armed = ['fight', 'fstep', 'strike', 'block', 'hurt', 'recoil', 'draw', 'dead'].includes(a.st);
+      rig.tick(a);
+      if (a.st === 'dead' && !rig.dropped) {
+        rig.dropped = true;
+        if (a.sword && armed && (a.kind !== 'hrac' || a.death === 'sword')) {
+          this.swords.push({ x: a.x + a.dir * 22, y: a.y - 60, vx: a.dir * (0.5 + Math.random()), vy: -2.4, rot: a.dir > 0 ? -0.4 : 3.5, vr: a.dir * (0.16 + Math.random() * 0.1), rest: false, blood: rig.bloody });
+        }
+      }
+    }
+    this.impacts(w);
+    if (stopped) return;
+    this.dropSwords(w);
     const p = w.player;
     const dust = w.def.theme === 'zahrada' ? '150,165,140' : w.def.theme === 'sluj' ? '190,130,105' : w.def.theme === 'palac' ? '215,190,150' : '165,175,195';
     const puff = (n: number, power: number, x = p.x, y = p.y) => {
@@ -104,19 +141,12 @@ export class Renderer {
         this.parts.push({ x: x + s * Math.random() * 7, y: y - 1, vx: s * (0.25 + Math.random() * power), vy: -Math.random() * power * 0.45, t: 0, life: 22 + Math.random() * 18, r: 2 + Math.random() * 2.5 * Math.min(1.6, power), color: dust, kind: 'dust' });
       }
     };
-    const foe = w.enemies.reduce<Actor | null>((b, e) => (!b || Math.abs(e.x - p.x) < Math.abs(b.x - p.x) ? e : b), null);
     for (const e of events) {
       if (e === 'step' && p.st === 'run') puff(1, 0.7);
       else if (e === 'land') puff(6, 1);
       else if (e === 'thud') puff(14, 1.9);
       else if (e === 'jump') puff(4, 0.9);
-      else if ((e === 'clang' || e === 'hit') && foe) {
-        const mx = (p.x + foe.x) / 2, my = p.y - 58;
-        for (let i = 0; i < (e === 'clang' ? 14 : 8); i++) {
-          const an = Math.random() * 6.28, v = 1 + Math.random() * 2.6;
-          this.parts.push({ x: mx, y: my, vx: Math.cos(an) * v, vy: Math.sin(an) * v - 0.8, t: 0, life: 14 + Math.random() * 12, r: 1.2, color: e === 'clang' ? '255,226,150' : '215,60,50', kind: 'spark' });
-        }
-      }
+      else if (e === 'bump') this.rig(p).jolt(-0.09);
     }
     if (p.st === 'skid' && Math.abs(p.vx) > 0.8 && w.frame % 2 === 0) {
       this.parts.push({ x: p.x + p.dir * 16, y: p.y - 1, vx: p.vx * 0.3, vy: -0.2 - Math.random() * 0.4, t: 0, life: 24, r: 2.6, color: dust, kind: 'dust' });
@@ -131,9 +161,121 @@ export class Renderer {
       q.t++;
       q.x += q.vx;
       q.y += q.vy;
-      if (q.kind === 'dust') { q.vx *= 0.92; q.vy *= 0.92; q.r += 0.09; } else q.vy += 0.16;
+      if (q.kind === 'dust') { q.vx *= 0.92; q.vy *= 0.92; q.r += 0.09; } else q.vy += q.kind === 'blood' ? 0.24 : 0.16;
+      if (q.kind !== 'blood') continue;
+      const c = Math.floor(q.x / TW), r = Math.floor((q.y + 12) / TH) - 1;
+      if (q.vy > 0 && r >= 0 && q.y - q.vy < FY(r) + 2 && q.y >= FY(r) && w.support(c, r)) {
+        this.stain({ x: q.x, y: FY(r), r: q.r * (1.3 + Math.min(1.4, Math.abs(q.vy) * 0.25)), t: 0, seed: Math.random() * 99, floor: true, row: r });
+        q.t = q.life;
+      } else if (w.isWall(c, Math.floor((q.y + 12) / TH))) q.t = q.life;
     }
-    this.parts = this.parts.filter((q) => q.t < q.life).slice(-260);
+    for (const q of this.stains) q.t++;
+    // těžce zraněnému odkapává krev
+    for (const a of [p, ...w.enemies]) {
+      if (this.blood && a.kind !== 'drak' && a.st !== 'dead' && a.hp === 1 && a.maxHp > 1 && this.rig(a).wounds && w.frame % 34 === 0) {
+        this.parts.push({ x: a.x + a.dir * 4, y: a.y - 48, vx: 0, vy: 0.4, t: 0, life: 90, r: 1.2, color: '150,12,18', kind: 'blood' });
+      }
+    }
+    this.parts = this.parts.filter((q) => q.t < q.life).slice(-320);
+  }
+
+  private stain(q: Stain) {
+    this.stains.push(q);
+    if (this.stains.length > 170) this.stains.shift();
+  }
+
+  /** Zásahy a srážky čepelí: krev, jiskry a trhnutí těla. */
+  private impacts(w: World) {
+    for (const m of w.impacts) {
+      const target = m.target < 0 ? w.player : w.enemies[m.target];
+      const other = m.target < 0 ? w.enemies.find((e) => e.st === 'strike' || e.st === 'recoil') : w.player;
+      const body = target.kind === 'drak' ? null : this.rig(target);
+      if (m.kind === 'clang') {
+        body?.jolt(-0.05, 1.2);
+        for (let i = 0; i < 18; i++) {
+          const an = Math.random() * 6.28, v = 0.8 + Math.random() * 3;
+          this.parts.push({ x: m.x, y: m.y, vx: Math.cos(an) * v, vy: Math.sin(an) * v - 1, t: 0, life: 12 + Math.random() * 14, r: 1.1, color: '255,226,150', kind: 'spark' });
+        }
+        continue;
+      }
+      body?.jolt(m.dir * target.dir * 0.07, 1.6);
+      if (!this.blood) continue;
+      if (body) body.wounds++;
+      if (other && other.kind !== 'drak' && m.dir) this.rig(other).bloody = 1;
+      const n = m.fatal ? 34 : 17;
+      for (let i = 0; i < n; i++) {
+        // většina letí ve směru rány, zbytek stříkne zpátky
+        const s = m.dir === 0 ? (Math.random() - 0.5) * 2 : Math.random() < 0.8 ? m.dir : -m.dir * 0.5;
+        const v = 0.5 + Math.random() * Math.random() * 4.6;
+        this.parts.push({ x: m.x + m.dir * 5, y: m.y + (Math.random() - 0.5) * 9, vx: s * v, vy: -Math.random() * 2.7 - 0.2, t: 0, life: 120, r: 0.8 + Math.random() * 1.5, color: Math.random() < 0.5 ? '172,16,22' : '134,9,16', kind: 'blood' });
+      }
+      // cákance na zadní stěně za zasaženým
+      for (let i = 0; i < (m.fatal ? 11 : 5); i++) {
+        const x = m.x + m.dir * (8 + Math.random() * 46) + (m.dir ? 0 : (Math.random() - 0.5) * 50), y = m.y + (Math.random() - 0.6) * 36;
+        const c = Math.floor(x / TW), r = Math.floor((y + 12) / TH);
+        if (w.def.theme !== 'zahrada' && !w.isWall(c, r)) this.stain({ x, y, r: 0.9 + Math.random() * (m.fatal ? 3 : 2.1), t: 0, seed: Math.random() * 99, floor: false, row: r });
+      }
+    }
+    w.impacts.length = 0;
+  }
+
+  private dropSwords(w: World) {
+    for (const q of this.swords) {
+      if (q.rest) { if (!w.support(Math.floor(q.x / TW), Math.floor((q.y + 14) / TH) - 1)) q.rest = false; continue; }
+      q.vy += 0.34;
+      const py = q.y;
+      if (!w.isWall(Math.floor((q.x + q.vx) / TW), Math.floor((q.y + 6) / TH))) q.x += q.vx;
+      q.y += q.vy;
+      q.rot += q.vr;
+      const r = Math.floor((q.y + 14) / TH) - 1;
+      if (q.vy > 0 && r >= 0 && py < FY(r) - 1 && q.y >= FY(r) - 2 && w.support(Math.floor(q.x / TW), r)) {
+        q.y = FY(r) - 2;
+        if (q.vy < 1.6) {
+          q.rest = true;
+          q.rot = Math.round(q.rot / Math.PI) * Math.PI;
+        } else { q.vy *= -0.36; q.vx *= 0.6; q.vr *= -0.55; }
+      }
+    }
+  }
+
+  private drawStains(w: World, floor: boolean) {
+    const g = this.ctx;
+    for (const q of this.stains) {
+      if (q.floor !== floor) continue;
+      const c = Math.floor(q.x / TW);
+      if (floor) {
+        if (!w.support(c, q.row)) continue;
+        const k = Math.min(1, 0.5 + q.t / 14);
+        g.fillStyle = 'rgba(112,8,14,0.85)';
+        g.beginPath(); g.ellipse(q.x, q.y - 0.5 + (q.seed % 3) - 1.5, q.r * 1.9 * k, q.r * 0.62 * k, 0, 0, 7); g.fill();
+      } else {
+        const run = q.r > 1.7 ? Math.min(q.r * 7, q.t * 0.07) : 0;
+        g.fillStyle = 'rgba(108,10,15,0.72)';
+        g.beginPath(); g.ellipse(q.x, q.y, q.r, q.r * 1.15, 0, 0, 7); g.fill();
+        if (run > 0.5) { g.beginPath(); g.roundRect(q.x - q.r * 0.28, q.y, q.r * 0.56, q.r + run, q.r * 0.28); g.fill(); }
+      }
+    }
+  }
+
+  /** Kaluž, která se pod padlým pomalu rozlévá. */
+  private pool(w: World, a: Actor) {
+    if (!this.blood || a.st !== 'dead' || a.kind === 'drak' || a.death === 'fall') return;
+    const k = clamp((a.deadT - 30) / 170);
+    if (k <= 0) return;
+    const e = 1 - Math.pow(1 - k, 2);
+    const cx = a.x + a.dir * (a.death === 'sword' ? (a.combo === 0 ? 18 : -18) : 0);
+    const c = Math.floor(cx / TW);
+    if (!w.support(c, a.row)) return;
+    // nepřeteče přes okraj podlahy
+    const left = w.support(c - 1, a.row) ? -1e9 : c * TW + 2, right = w.support(c + 1, a.row) ? 1e9 : (c + 1) * TW - 2;
+    const g = this.ctx;
+    g.save();
+    g.beginPath(); g.rect(Math.max(left, cx - 60), a.y - 8, Math.min(right, cx + 60) - Math.max(left, cx - 60), 13); g.clip();
+    g.fillStyle = 'rgba(104,7,13,0.92)';
+    g.beginPath(); g.ellipse(cx, a.y, 31 * e, 4.2 * e, 0, 0, 7); g.ellipse(cx + 16 * e, a.y + 1, 19 * e, 3 * e, 0, 0, 7); g.fill();
+    g.fillStyle = 'rgba(255,150,140,0.2)';
+    g.beginPath(); g.ellipse(cx - 9 * e, a.y - 1.2, 11 * e, 0.9 * e, 0, 0, 7); g.fill();
+    g.restore();
   }
 
   // ── statické pozadí místnosti ─────────────────────────────────
@@ -511,6 +653,7 @@ export class Renderer {
       const b = w.blades.get(`${c},${r}`);
       if (b) this.blade(x + 32, fy, ((w.frame + k + b.phase) % 120) / 120, false);
     });
+    this.drawStains(w, false);
     if (w.princess && Math.floor(w.princess.c / ROOM_W) === roomX) {
       this.princess(w.princess.c * TW + 32, FY(w.princess.r), f, w.bossDead);
       lights.push([w.princess.c * TW + 32, FY(w.princess.r) - 50, 95, 0.8, true]);
@@ -536,6 +679,14 @@ export class Renderer {
       }
     });
     for (const d of w.debris) this.floor(d.c * TW + 2, d.y, th, w.def.theme, true, d.c, 0, true, true, true);
+
+    this.drawStains(w, true);
+    for (const a of [...w.enemies, w.player]) this.pool(w, a);
+    for (const q of this.swords) {
+      // těžiště meče je u záštity
+      const cx = Math.cos(q.rot), cy = Math.sin(q.rot);
+      drawSword(ctx, { x: q.x - cx * 10, y: q.y - cy * 10 }, { x: q.x + cx * 33, y: q.y + cy * 33 }, q.blood);
+    }
 
     // postavy (mrtví vespod)
     const actors = [...w.enemies, w.player].sort((a, b) => (a.st === 'dead' ? 0 : 1) - (b.st === 'dead' ? 0 : 1));
@@ -635,7 +786,12 @@ export class Renderer {
     for (const q of this.parts) {
       const a = 1 - (q.t + k - 1) / q.life;
       const x = q.x + q.vx * (k - 1), y = q.y + q.vy * (k - 1);
-      if (q.kind === 'spark') {
+      if (q.kind === 'blood') {
+        ctx.strokeStyle = `rgba(${q.color},0.95)`;
+        ctx.lineWidth = q.r * 1.5;
+        ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - q.vx * 1.3, y - q.vy * 1.3); ctx.stroke();
+      } else if (q.kind === 'spark') {
         ctx.strokeStyle = `rgba(${q.color},${clamp(a)})`;
         ctx.lineWidth = q.r;
         ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - q.vx * 2.4, y - q.vy * 2.4); ctx.stroke();
