@@ -1,7 +1,7 @@
 // Kreslení místností, pastí, světla, částic a stavového řádku.
 // Souřadnice jsou v herních bodech (640 × 410); plátno má skutečné rozlišení displeje.
 
-import { FY, ROOM_H, ROOM_W, TH, TW, isItem, type Actor, type Sfx, type World } from './game';
+import { FY, ROOM_H, ROOM_W, TH, TW, isItem, strikeTiming, type Actor, type Sfx, type World } from './game';
 import type { Theme } from './levels';
 import { Rig, drawActor, drawSword } from './figure';
 
@@ -118,7 +118,7 @@ export class Renderer {
     const stopped = w.frame === this.lastFrame;
     this.lastFrame = w.frame;
     for (const a of [w.player, ...w.enemies]) {
-      if (a.kind === 'drak') continue;
+      if (a.kind === 'drak') { this.dragonBreath(a, stopped); continue; }
       const rig = this.rig(a);
       if (stopped) { rig.hold(); continue; }
       const armed = ['fight', 'fstep', 'strike', 'block', 'hurt', 'recoil', 'draw', 'dead'].includes(a.st);
@@ -177,6 +177,17 @@ export class Renderer {
       }
     }
     this.parts = this.parts.filter((q) => q.t < q.life).slice(-320);
+  }
+
+  /** Drak: žár v tlamě při nápřahu, prach zvířený křídly. */
+  private dragonBreath(a: Actor, stopped: boolean) {
+    if (stopped) return;
+    if (a.st === 'block' && a.t >= 12 && a.t < 26) {
+      for (let i = 0; i < 4; i++) {
+        const y = a.y - Math.random() * 70;
+        this.parts.push({ x: a.x - a.dir * 20, y, vx: a.dir * (4 + Math.random() * 4), vy: -0.3 + Math.random() * 0.4, t: 0, life: 22 + Math.random() * 10, r: 2.4 + Math.random() * 3, color: '215,170,140', kind: 'dust' });
+      }
+    }
   }
 
   private stain(q: Stain) {
@@ -1191,7 +1202,8 @@ export class Renderer {
     g.fill(); ink();
     // zadní křídlo a přední křídlo
     const wing = (o: number, col: string, vein: string) => {
-      const fl = (Math.sin(f / 28 + o) * 12 - 6) * (1 - k);
+      const gust = a.st === 'block' ? (a.t < 14 ? -34 * Math.sin((a.t / 14) * 1.57) : a.t < 20 ? -34 + (a.t - 14) * 17 : 68 * (1 - (a.t - 20) / 14)) : 0;
+      const fl = (Math.sin(f / 28 + o) * 12 - 6 - gust) * (1 - k);
       const tipY = by - 118 - fl + k * 112;
       g.fillStyle = C(col);
       g.beginPath();
@@ -1232,16 +1244,27 @@ export class Renderer {
     leg(-14, '#3c6d42'); leg(48, '#3c6d42');
     wing(0, '#7a3a34', 'rgba(35,12,12,0.5)');
     // tři krky; útočí vždy jedna hlava
-    const strike = a.st === 'strike' ? (a.t < 10 ? -0.28 * Math.sin((a.t / 10) * Math.PI * 0.5) : a.t < 16 ? (a.t - 10) / 6 : a.t < 21 ? 1 : Math.max(0, 1 - (a.t - 21) / 11)) : 0;
-    const hurt = a.st === 'hurt' ? Math.sin(clamp(a.t / 20) * Math.PI) : 0;
-    const active = Math.floor(a.cd / 7) % 3;
+    const { hit, end } = strikeTiming('drak');
+    // −1 = plný nápřah, 1 = zakousnuto
+    // odražená hlava odskočí plynule, ne naráz
+    const strike = a.st === 'recoil' ? Math.max(0, 1 - a.t / 7) : a.st !== 'strike' ? 0
+      : a.t < hit - 7 ? -Math.sin(clamp(a.t / 22) * 1.57)
+      : a.t < hit ? -1 + 2 * ((a.t - hit + 7) / 7) ** 2
+      : a.t < end - 12 ? 1 : Math.max(0, (end - a.t) / 12);
+    const dazed = a.st === 'recoil' ? Math.min(1, a.t / 5, (62 - a.t) / 12) : 0;
+    const flinch = a.hitFlash > 0 ? a.hitFlash / 12 : 0;
+    const active = a.combo % 3;
+    const reach = clamp(a.landDur - 6, 40, 104); // kam hlava dokousne
     for (const i of [0, 2, 1]) {
-      const act = a.st === 'strike' && i === active ? strike : 0;
+      const act = i === active ? strike : 0;
+      const daze = i === active ? dazed : 0;
+      const wind = Math.max(0, -act), bite = Math.max(0, act);
+      const open = Math.max(daze, a.st === 'strike' && a.t > hit ? bite : 0);
       const sway = Math.sin(f / 21 + i * 2.1) * 6 * (1 - k);
       const sx = 46 - i * 5, sy = by - 20 + i * 5;
-      const hx = 96 + [-12, 6, 14][i] + act * 36 - hurt * 18 + Math.cos(f / 27 + i) * 4 * (1 - k) + k * 20;
+      const hx = 96 + [-12, 6, 14][i] - wind * 30 + bite * (reach - 10 - [-12, 6, 14][i]) + daze * 22 - flinch * 7 + Math.cos(f / 27 + i) * 4 * (1 - k) + k * 20;
       const rest = [-152, -118, -84][i];
-      const hy = rest + (-62 - rest) * Math.max(0, act) * 0.85 + sway + hurt * -8 + k * (-14 - rest + i * 2 - 8);
+      const hy = rest + (-56 - rest) * bite + (-36 - rest) * daze - wind * 16 + sway * (1 - open * 0.7) + Math.sin(f / 5) * wind * 1.4 + k * (-14 - rest + i * 2 - 8);
       // krk jako zužující se pás
       const n = 14;
       const L: [number, number][] = [], R: [number, number][] = [];
@@ -1260,8 +1283,16 @@ export class Renderer {
       g.fillStyle = C('#a3402f');
       for (let m = 1; m < n; m += 2) { const [px, py] = L[m], [qx, qy] = L[m + 1]; g.beginPath(); g.moveTo(px, py); g.lineTo((px + qx) / 2 + (px - R[m][0]) * 0.45, (py + qy) / 2 + (py - R[m][1]) * 0.45); g.lineTo(qx, qy); g.fill(); }
       // hlava
-      g.save(); g.translate(hx, hy); g.rotate(0.08 + act * 0.25 + k * 0.3 + sway * 0.012);
-      const jaw = 0.12 + Math.max(0, act) * 0.55 + (dead ? 0.1 : 0);
+      g.save(); g.translate(hx, hy); g.rotate(0.08 - wind * 0.3 + bite * 0.2 + daze * (0.35 + Math.sin(f / 7) * 0.12) + k * 0.3 + sway * 0.012);
+      const snap = a.st === 'strike' && a.t >= hit ? 0.25 : 1; // po sklapnutí čelistí
+      const jaw = 0.12 + bite * 0.6 * snap + wind * 0.5 + daze * 0.35 + (dead ? 0.1 : 0);
+      if (wind > 0.05 && !dead) {
+        // žár v hrdle ohlašuje kousnutí
+        const gl = g.createRadialGradient(12, 3, 0, 12, 3, 30);
+        gl.addColorStop(0, `rgba(255,214,110,${0.95 * wind})`); gl.addColorStop(0.4, `rgba(255,120,30,${0.55 * wind})`); gl.addColorStop(1, 'rgba(255,70,10,0)');
+        g.fillStyle = gl; g.beginPath(); g.arc(12, 3, 30, 0, 7); g.fill();
+      }
+      if (daze > 0.2) { g.strokeStyle = '#c2455a'; g.lineWidth = 3; g.lineCap = 'round'; g.beginPath(); g.moveTo(22, 5); g.quadraticCurveTo(30, 12, 27 + Math.sin(f / 9) * 3, 20); g.stroke(); }
       g.save(); g.rotate(jaw);
       g.fillStyle = C('#2f5a38'); g.beginPath(); g.moveTo(-8, 3); g.quadraticCurveTo(12, 13, 31, 5); g.lineTo(29, 2); g.lineTo(-4, -2); g.fill(); ink();
       g.fillStyle = '#f3ecd6'; for (let q = 0; q < 5; q++) { g.beginPath(); g.moveTo(9 + q * 4.4, 4.4); g.lineTo(11 + q * 4.4, -1); g.lineTo(13 + q * 4.4, 4.2); g.fill(); }
@@ -1273,8 +1304,12 @@ export class Renderer {
       g.fillStyle = '#f3ecd6'; for (let q = 0; q < 5; q++) { g.beginPath(); g.moveTo(12 + q * 4.4, 3); g.lineTo(14 + q * 4.4, 8); g.lineTo(16 + q * 4.4, 3.2); g.fill(); }
       g.fillStyle = '#1c120d'; g.beginPath(); g.ellipse(30, -2.4, 1.5, 1, 0, 0, 7); g.fill();
       if (dead) { g.strokeStyle = '#1c120d'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(3, -5); g.lineTo(9, -5); g.stroke(); }
-      else { g.fillStyle = '#ffd23c'; g.beginPath(); g.ellipse(6, -5.4, 3.5, 2.5, 0.2, 0, 7); g.fill(); g.fillStyle = '#1c0d08'; g.beginPath(); g.ellipse(6.8, -5.4, 0.9, 2.3, 0, 0, 7); g.fill(); g.fillStyle = C('#2f5a38'); g.beginPath(); g.moveTo(1, -9); g.lineTo(11, -6.6); g.lineTo(2, -6); g.fill(); }
-      if (act > 0.55 && !dead) {
+      else { g.fillStyle = wind > 0.4 ? '#ff5a2a' : '#ffd23c'; g.beginPath(); g.ellipse(6, -5.4, 3.5, daze > 0.3 ? 1 : 2.5, 0.2, 0, 7); g.fill(); g.fillStyle = '#1c0d08'; g.beginPath(); g.ellipse(6.8, -5.4, 0.9, daze > 0.3 ? 0.9 : 2.3, 0, 0, 7); g.fill(); g.fillStyle = C('#2f5a38'); g.beginPath(); g.moveTo(1, -9); g.lineTo(11, -6.6); g.lineTo(2, -6); g.fill(); }
+      if (daze > 0.3) {
+        g.fillStyle = '#ffe28a';
+        for (let q = 0; q < 3; q++) { const an = f / 9 + q * 2.1; g.beginPath(); g.arc(4 + Math.cos(an) * 17, -19 + Math.sin(an) * 4.5, 1.9, 0, 7); g.fill(); }
+      }
+      if (act > 0.3 && a.t < hit + 5 && !dead) {
         for (let q = 0; q < 7; q++) {
           const m = ((f * 0.09 + q / 7) % 1);
           g.fillStyle = `rgba(255,${200 - m * 130},${70 - m * 50},${(1 - m) * 0.85})`;

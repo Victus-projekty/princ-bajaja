@@ -68,10 +68,20 @@ export interface Actor {
   queued: boolean;
 }
 
-/** Okamžik zásahu a konec úderu ve snímcích; stráže se napřahují déle, aby se dalo krýt. */
+/** Okamžik zásahu a konec úderu ve snímcích. Nápřah soupeře musí být delší než lidská reakce
+ *  (asi 18–22 snímků i s dotykem), jinak se krýt nedá. */
 export function strikeTiming(kind: ActorKind): { hit: number; end: number } {
-  return kind === 'hrac' ? { hit: 9, end: 22 } : kind === 'drak' ? { hit: 16, end: 32 } : { hit: 17, end: 31 };
+  return kind === 'hrac' ? { hit: 9, end: 22 } : kind === 'drak' ? { hit: 46, end: 88 } : kind === 'rytir' ? { hit: 23, end: 38 } : { hit: 25, end: 41 };
 }
+
+/** Kam až drak dokousne a za kolik snímků před kousnutím už hlavu nestočí. */
+export const DRAGON_REACH = 108;
+const DRAGON_COMMIT = 20;
+/** Drak má otevřenou obranu: hlava po kousnutí leží nízko nebo je omráčená krytem. */
+export const dragonOpen = (a: Actor) =>
+  a.st === 'recoil' || (a.st === 'strike' && a.t > strikeTiming('drak').hit && a.t < strikeTiming('drak').end - 8);
+/** Jak dlouho paže udrží zvednutý kryt. */
+const BLOCK_HOLD = 46;
 
 /** Náraz pro kresbu: krev, jiskry, reakce těla. target −1 = hráč, jinak pořadí strážného. */
 export interface Impact {
@@ -320,7 +330,7 @@ export class World {
 
   private damage(a: Actor, n: number, how: Actor['death']) {
     if (a.st === 'dead') return;
-    a.hp -= n;
+    a.hp = Math.max(0, a.hp - n);
     a.hitFlash = 12;
     if (a.hp <= 0) this.kill(a, how);
     else this.ev('hurt');
@@ -721,7 +731,7 @@ export class World {
       case 'dead':
         break;
       case 'draw': {
-        if (p.t >= 10) { p.st = 'fight'; p.t = 0; p.aux = 0; }
+        if (p.t >= 14) { p.st = 'fight'; p.t = 0; p.aux = 0; }
         break;
       }
       case 'fight': {
@@ -758,7 +768,8 @@ export class World {
         break;
       case 'block':
         if (pr.act && p.t > 3) { this.beginStrike(p); p.t = 3; break; }
-        if (p.t >= 16) { p.st = 'fight'; p.t = 0; }
+        // držené tlačítko drží i kryt, dokud paže neochabne
+        if (p.t >= (inp.up ? BLOCK_HOLD : 16)) { p.st = 'fight'; p.t = 0; }
         break;
       case 'hurt':
       case 'recoil':
@@ -888,8 +899,8 @@ export class World {
 
   private fightStep(a: Actor) {
     const dir = a.aux; // +1 vpřed, -1 vzad
-    if (a.kind === 'drak') { a.st = 'fight'; return; }
-    a.vx = dir * a.dir * 1.8;
+    // krok má rozjezd i dojezd, celkem 21,6 px
+    a.vx = dir * a.dir * 2.827 * Math.sin((Math.PI * (a.t - 0.5)) / 12);
     this.moveH(a, a.vx);
     if (!this.support(colOf(a.x), a.row)) {
       this.startFall(a, a.vx);
@@ -905,14 +916,15 @@ export class World {
   /** Zásah v okamžiku výpadu. */
   private resolveStrike(a: Actor) {
     const targets = a.kind === 'hrac' ? this.enemies : [this.player];
-    const reach = a.kind === 'drak' ? 130 : 86;
+    const reach = a.kind === 'drak' ? Math.min(DRAGON_REACH, a.landDur + 14) : 86;
     for (const d of targets) {
       if (d.st === 'dead' || !this.grounded(d) || d.row !== a.row) continue;
       const dx = (d.x - a.x) * a.dir;
       const minR = a.kind === 'drak' || d.kind === 'drak' ? 10 : 18;
-      if (dx < minR || dx > reach) continue;
+      // dračí krky trčí dopředu, meč na ně dosáhne z větší dálky
+      if (dx < minR || dx > reach + (d.kind === 'drak' ? 26 : 0)) continue;
       const facing = (a.x - d.x) * d.dir > 0;
-      if (d.st === 'block' && d.t <= 14 && facing) {
+      if (d.st === 'block' && (d.kind === 'hrac' || d.t <= 14) && facing) {
         this.ev('clang');
         a.st = 'recoil';
         a.t = 0;
@@ -922,18 +934,76 @@ export class World {
         this.impacts.push({ kind: 'clang', x: (a.x + d.x) / 2, y: a.y - 66, dir: a.dir, target: this.enemies.indexOf(d), fatal: false });
         return;
       }
+      if (d.kind === 'drak') { this.hitDragon(d, a); return; }
+      // zakousnutá hlava se hned stáhne, po zásahu se neotevírá
+      if (a.kind === 'drak') a.t = strikeTiming('drak').end - 10;
       this.ev('hit');
       d.combo = a.combo;
       this.damage(d, 1, 'sword');
       const fatal = isDead(d);
       this.freeze = fatal ? 7 : 4;
-      this.impacts.push({ kind: 'blood', x: d.x - a.dir * (d.kind === 'drak' ? 0 : 4), y: d.y - [62, 72, 52][a.combo], dir: a.dir, target: this.enemies.indexOf(d), fatal });
-      if (d.kind !== 'drak') d.kx = a.dir * (fatal ? 3.4 : a.kind === 'drak' ? 4 : 2.8);
+      this.impacts.push({ kind: 'blood', x: d.x - a.dir * 4, y: d.y - [62, 72, 52][a.combo], dir: a.dir, target: this.enemies.indexOf(d), fatal });
+      d.kx = a.dir * (fatal ? 3.4 : a.kind === 'drak' ? 4 : 2.8);
       if (!fatal) {
         d.st = 'hurt';
         d.t = 0;
       }
       return;
+    }
+  }
+
+  /** Zásah draka: počítá se vždy, do sklopené hlavy bolí dvojnásob. Rozběhnuté kousnutí ale nezastaví. */
+  private hitDragon(d: Actor, a: Actor) {
+    const open = dragonOpen(d);
+    this.ev('hit');
+    this.damage(d, open ? 2 : 1, 'sword');
+    const fatal = isDead(d);
+    this.freeze = fatal ? 9 : open ? 5 : 3;
+    this.impacts.push({ kind: 'blood', x: d.x + d.dir * 14, y: d.y - (open ? 48 : [66, 80, 56][a.combo]), dir: a.dir, target: this.enemies.indexOf(d), fatal });
+    if (!open) d.aux++;
+  }
+
+  /** Drak se nehýbe z místa: dlouze se napřáhne, kousne a hlava mu zůstane ležet. Dotírajícího odfoukne křídly. */
+  private updateDragon(g: Actor, canSee: boolean, dx: number) {
+    const dist = Math.abs(dx);
+    const p = this.player;
+    switch (g.st) {
+      case 'fight':
+        if (!canSee) {
+          if (g.t > 60) { g.st = 'idle'; g.t = 0; }
+          return;
+        }
+        g.t = Math.min(g.t, 1);
+        g.dir = dx > 0 ? 1 : -1;
+        if (g.aux >= 3) { g.st = 'block'; g.t = 0; g.aux = 0; this.ev('swing'); return; }
+        if (g.cd > 0) { g.cd--; return; }
+        if (dist < DRAGON_REACH + 6) {
+          this.beginStrike(g);
+          g.landDur = dist;
+          g.cd = 26 + Math.floor(Math.random() * 34);
+        }
+        break;
+      case 'strike': {
+        const { hit, end } = strikeTiming('drak');
+        if (g.t <= hit - DRAGON_COMMIT) g.landDur = Math.min(DRAGON_REACH, dist);
+        if (g.t === hit) this.resolveStrike(g);
+        if (g.st === 'strike' && g.t >= end) { g.st = 'fight'; g.t = 0; }
+        break;
+      }
+      case 'block':
+        // poryv křídel: nezraní, ale odstrčí
+        if (g.t === 18 && dist < 130 && !isDead(p) && this.grounded(p)) {
+          p.kx = g.dir * 13;
+          if (p.st !== 'block') { p.st = 'recoil'; p.t = 0; }
+          this.shake = Math.max(this.shake, 6);
+        }
+        if (g.t >= 34) { g.st = 'fight'; g.t = 0; g.cd = Math.max(g.cd, 24); }
+        break;
+      case 'recoil':
+        if (g.t >= 62) { g.st = 'fight'; g.t = 0; g.aux = 0; g.cd = 24; }
+        break;
+      default:
+        g.st = 'fight';
     }
   }
 
@@ -959,6 +1029,7 @@ export class World {
       }
       return;
     }
+    if (g.kind === 'drak') { this.updateDragon(g, canSee, dx); return; }
     switch (g.st) {
       case 'fight': {
         if (!canSee) {
@@ -975,20 +1046,20 @@ export class World {
         }
         if (p.st !== 'strike') g.noDraw = 0;
         if (g.cd > 0) return;
-        const ideal = g.kind === 'drak' ? 100 : 62;
-        if (g.kind !== 'drak' && dist > ideal + 14) {
+        const ideal = 62;
+        if (dist > ideal + 14) {
           if (this.support(colOf(g.x + g.dir * 30), g.row)) { g.st = 'fstep'; g.t = 0; g.aux = 1; }
           return;
         }
-        if (g.kind !== 'drak' && dist < 36) {
+        if (dist < 36) {
           if (this.support(colOf(g.x - g.dir * 30), g.row)) { g.st = 'fstep'; g.t = 0; g.aux = -1; }
           return;
         }
-        const reach = g.kind === 'drak' ? 130 : 86;
+        const reach = 86;
         if (dist < reach && Math.random() < 0.025 + 0.05 * g.skill) {
           this.beginStrike(g);
           g.cd = 22 + Math.floor(Math.random() * (50 - 30 * g.skill));
-        } else if (g.kind !== 'drak' && Math.random() < 0.02) {
+        } else if (Math.random() < 0.02) {
           // drobná práce nohou: stráž zkouší vzdálenost
           const d = Math.random() < 0.5 ? 1 : -1;
           if (dist + -d * 21 > 44 && this.support(colOf(g.x + g.dir * d * 34), g.row)) { g.st = 'fstep'; g.t = 0; g.aux = d; }
@@ -999,7 +1070,7 @@ export class World {
         this.fightStep(g);
         break;
       case 'strike':
-        if (g.kind !== 'drak') this.lunge(g);
+        this.lunge(g);
         if (g.t === strikeTiming(g.kind).hit) this.resolveStrike(g);
         if (g.st === 'strike' && g.t >= strikeTiming(g.kind).end) { g.st = 'fight'; g.t = 0; }
         break;

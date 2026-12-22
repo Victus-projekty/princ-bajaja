@@ -281,13 +281,13 @@ export const LEVELS: LevelDef[] = [
   {
     name: 'Drak',
     theme: 'sluj',
-    hint: 'Tříhlavý drak střeží princeznu. Každá hlava kousne jinak, ale i drak se dá porazit – kryj, ustup, udeř.',
+    hint: 'Než drak kousne, hlava se napřáhne a v tlamě se rozžhne oheň. Kryj se nebo ustup o krok – pak zůstane ležet nízko a rány do ní bolí dvojnásob.',
     rows: [
       '##########|##########|##########',
       '#   t     |   t    t |   t   t #',
       '#@_&______|___Z______|____f__Q_#',
     ],
-    guards: [{ kind: 'drak', hp: 8, skill: 0.35 }],
+    guards: [{ kind: 'drak', hp: 10, skill: 0.35 }],
     bossOpens: 'f',
   },
 ];

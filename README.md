@@ -13,7 +13,7 @@ zámecké zahrady, věž, hodinová věž, katakomby, rytířský sál, klenotni
 | Klávesa | Akce |
 | --- | --- |
 | ← → | běh (v souboji krok vpřed/vzad) |
-| ↑ | výskok, výšvih na římsu, vstup do otevřených dveří (v souboji kryt) |
+| ↑ | výskok, výšvih na římsu, vstup do otevřených dveří (v souboji kryt, držením vydrží déle) |
 | ↑ + směr | skok vpřed (z rozběhu delší) |
 | ↓ | přikrčení, sebrání předmětu, slezení z okraje (v souboji schová meč) |
 | Shift / mezerník | opatrný krok, chycení římsy ve skoku, úder mečem |
