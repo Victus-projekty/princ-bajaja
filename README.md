@@ -21,6 +21,16 @@ zámecké zahrady, věž, hodinová věž, katakomby, rytířský sál, klenotni
 
 Na dotykových zařízeních se zobrazí tlačítka: vlevo směry, vpravo úder a vedle něj skok (v souboji kryt).
 
+## Grafika
+
+Hra se kreslí ve 3D (three.js): postavy, drak, zdivo i textury vznikají přímo v kódu, žádné modely se nestahují.
+Pravidla, úrovně a animace koster jsou společné pro 3D i původní 2D kreslení. 2D zůstává jako záloha,
+když prohlížeč neumí WebGL. Když zařízení nestíhá, hra sama ubere efekty.
+
+- `src/r3d/index.ts` – světla, kamera, částice, závěrečné úpravy obrazu
+- `src/r3d/level.ts`, `textures.ts` – stavba úrovní a materiály
+- `src/r3d/actors.ts`, `dragon.ts` – postavy a drak
+
 ## Vývoj
 
 ```bash
@@ -33,5 +43,6 @@ npm run play-levels    # robot projde úrovně přímo v herním jádru (pár mi
 
 Ladění: `?uroven=5` v adrese spustí rovnou pátou úroveň. V konzoli je `bajaja.sim(['right','up'], 30)`,
 které odsimuluje 30 snímků se stisknutými klávesami.
+`?2d` vynutí 2D kreslení, `?kvalita=0` až `2` nastaví úroveň efektů.
 
 Úrovně jsou v `src/levels.ts` jako textové mapy (legenda je v hlavičce souboru).

@@ -64,8 +64,8 @@ interface Stain { x: number; y: number; r: number; t: number; seed: number; floo
 interface Dropped { x: number; y: number; vx: number; vy: number; rot: number; vr: number; rest: boolean; blood: number }
 
 export class Renderer {
-  private stains: Stain[] = [];
-  private swords: Dropped[] = [];
+  protected stains: Stain[] = [];
+  protected swords: Dropped[] = [];
   private lastFrame = -1;
   /** krev jde vypnout (klávesa B) */
   blood = localStorage.getItem('bajaja.krev') !== '0';
@@ -76,10 +76,10 @@ export class Renderer {
     return this.blood;
   }
 
-  private ctx: Ctx;
+  protected ctx: Ctx;
   private bgCache = new Map<string, HTMLCanvasElement>();
   private rigs = new WeakMap<Actor, Rig>();
-  private parts: Particle[] = [];
+  protected parts: Particle[] = [];
   private lightCv = document.createElement('canvas');
   private scale = 1;
 
@@ -107,7 +107,7 @@ export class Renderer {
     this.lastFrame = -1;
   }
 
-  private rig(a: Actor): Rig {
+  protected rig(a: Actor): Rig {
     let r = this.rigs.get(a);
     if (!r) this.rigs.set(a, (r = new Rig(a)));
     return r;
@@ -1321,6 +1321,31 @@ export class Renderer {
     g.restore();
   }
 
+  /** Oblast obrazovky v herních bodech; 3D hra kreslí ukazatele přes celé okno. */
+  ui = { x: 0, y: 0, w: VIEW_W, h: VIEW_H + HUD_H, pad: 0, k: 1 };
+
+  /** Ukazatele přes 3D obraz: životy v rozích, zpráva dole. */
+  protected overlay(w: World, timeLeft: number, msg: string | null, enemy: Actor | null) {
+    const g = this.ctx, u = this.ui, p = w.player, W = u.w / u.k, H = u.h / u.k, narrow = W < 460, y = 20, x0 = 20 + u.pad / u.k, x1 = W - x0;
+    g.save();
+    g.translate(u.x, u.y); g.scale(u.k, u.k);
+    g.shadowColor = 'rgba(0,0,0,0.85)'; g.shadowBlur = 6;
+    for (let i = 0; i < p.maxHp; i++) this.heart(x0 + i * 18, y, i < p.hp, '#ec3a48');
+    if (enemy && enemy.st !== 'dead') for (let i = 0; i < enemy.hp; i++) this.heart(x1 - (i % (narrow ? 5 : 10)) * 18, y + (narrow ? Math.floor(i / 5) * 18 : 0), true, enemy.kind === 'drak' ? '#6fd04a' : '#6a9cf0');
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    const m = Math.ceil(timeLeft / 3600), cx = W / 2;
+    if (msg) {
+      g.font = `600 ${narrow ? 17 : 19}px ui-serif, Georgia, serif`; g.fillStyle = '#fff2d2';
+      const lines: string[] = []; let line = '';
+      for (const word of msg.split(' ')) { const t = line ? `${line} ${word}` : word; if (line && g.measureText(t).width > Math.min(W - 40, 600)) { lines.push(line); line = word; } else line = t; }
+      lines.push(line);
+      lines.forEach((t, i) => g.fillText(t, cx, H - (document.body.classList.contains('touch') ? 34 : 78) - (lines.length - 1 - i) * 24));
+    }
+    g.font = '600 12px ui-serif, Georgia, serif'; g.fillStyle = m <= 5 ? '#ff8a6a' : 'rgba(240,226,196,0.8)';
+    g.fillText(`${w.index + 1}. ${w.def.name}  ·  ${m} min do svítání`, cx, narrow ? 62 : 19);
+    g.restore();
+  }
+
   // ── stavový řádek ─────────────────────────────────────────────
   hud(w: World, timeLeft: number, msg: string | null, enemy: Actor | null) {
     const g = this.ctx;
@@ -1345,7 +1370,7 @@ export class Renderer {
     g.textBaseline = 'alphabetic';
   }
 
-  private heart(x: number, y: number, full: boolean, color: string) {
+  protected heart(x: number, y: number, full: boolean, color: string) {
     const g = this.ctx;
     g.beginPath();
     g.moveTo(x, y + 5.5);

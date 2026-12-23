@@ -5,12 +5,20 @@ import { FY, TH, World, type Actor, type Carry, type Input } from './game';
 import { LEVELS } from './levels';
 import { HUD_H, Renderer, VIEW_H, VIEW_W } from './render';
 import { BAJAJA, drawFigure, standing } from './figure';
+import type { Renderer3D } from './r3d/index';
 
 const W = VIEW_W;
 const H = VIEW_H + HUD_H;
 let view = 1;
 const canvas = document.getElementById('screen') as HTMLCanvasElement;
-const R = new Renderer(canvas);
+const glCanvas = document.getElementById('gl') as HTMLCanvasElement;
+const stage = document.getElementById('stage') as HTMLElement;
+/** Nejdřív naskočí jednoduché 2D kreslení, 3D ho vystřídá, jakmile se načte. Bez WebGL zůstane 2D. */
+let R: Renderer = new Renderer(canvas);
+let R3: Renderer3D | null = null;
+let samples = 0, slow = 0; // měření plynulosti
+/** Ukázkový svět pod nabídkami: zahrada na titulu, příští úroveň v mezihře. */
+let demo: World | null = null;
 const ctx = R.context;
 
 const STEP = 1000 / 60;
@@ -87,21 +95,19 @@ canvas.addEventListener('pointerdown', () => {
 });
 
 // ── přizpůsobení velikosti ─────────────────────────────────────
+let offX = 0, offY = 0;
 function fit() {
-  const touch = document.body.classList.contains('touch');
-  const side = touch && window.innerWidth > window.innerHeight && window.innerHeight <= 520;
-  const helpH = side ? 0 : touch ? 145 : 60;
-  const maxW = window.innerWidth - (side ? 324 : 16);
-  const maxH = window.innerHeight - helpH - 16;
-  const scale = Math.max(0.4, Math.min(maxW / W, maxH / H));
-  const cw = Math.floor(W * scale), ch = Math.floor(H * scale);
-  canvas.style.width = `${cw}px`;
-  canvas.style.height = `${ch}px`;
-  // plátno v rozlišení displeje, kreslí se ale pořád v herních bodech
-  view = Math.min(3, scale * Math.min(window.devicePixelRatio || 1, 2));
-  canvas.width = Math.round(W * view);
-  canvas.height = Math.round(H * view);
-  R.setScale(view);
+  const r = stage.getBoundingClientRect(), sw = Math.max(1, r.width), sh = Math.max(1, r.height);
+  // plátno pro texty kryje celou scénu; herní rám 640 × 410 je uprostřed
+  const scale = Math.min(sw / W, sh / H, 2.1), dpr = Math.min(window.devicePixelRatio || 1, 2);
+  view = scale * dpr;
+  canvas.width = Math.round(sw * dpr);
+  canvas.height = Math.round(sh * dpr);
+  offX = (sw / scale - W) / 2; offY = (sh / scale - H) / 2;
+  const notch = document.body.classList.contains('touch') && sw > sh ? 34 / scale : 0;
+  R.ui = { x: -offX, y: -offY, w: sw / scale, h: sh / scale, pad: notch, k: Math.max(1, Math.min(1.75, 1.05 / scale)) };
+  if (R3) R3.resize(sw, sh);
+  else R.setScale(Math.min(3, view));
 }
 window.addEventListener('resize', fit);
 fit();
@@ -153,6 +159,8 @@ function startLevel(i: number, carry: Carry) {
   levelCarry = { ...carry };
   world = new World(i, { hp: carry.maxHp, maxHp: carry.maxHp, sword: carry.sword });
   R.clearCache();
+  if (R3) R3.cine = null;
+  slow = 0; samples = 0;
   screen = 'play';
   screenT = 0;
   msg = { text: `${i + 1}. ${LEVELS[i].name}`, t: 180 };
@@ -207,6 +215,10 @@ function enemyInFight(w: World): Actor | null {
 
 function update() {
   screenT++;
+  if (R3 && demo && (screen === 'title' || screen === 'story' || screen === 'interlude')) {
+    const no: Input = { left: false, right: false, up: false, down: false, act: false };
+    demo.update(no, no); R.tick(demo, []); demo.events.length = 0;
+  }
   storyT += 1.2;
   const conf = confirmPressed || (pressed.act && screen !== 'play');
   const menu = menuPressed;
@@ -323,7 +335,28 @@ function wrap(text: string, x: number, y: number, maxW: number, lh: number) {
   return y + lh;
 }
 
+function showcase(i: number, dolly: number) {
+  if (!R3) return;
+  if (!demo || demo.index !== i) { demo = new World(i, { hp: 3, maxHp: 3, sword: i > 0 }); demo.enemies = demo.enemies.filter((e) => e.kind === 'drak'); }
+  const p = demo.player;
+  R3.cine = i === 6 && screen !== 'interlude'
+    ? { x: p.x * 0.02 + (stage.clientWidth > stage.clientHeight ? 2.35 : 1) + Math.sin(screenT / 400) * 0.25, y: -p.y * 0.02 + (stage.clientWidth > stage.clientHeight ? 1.55 : 3.1), h: 4.3, yaw: 0.16 + Math.sin(screenT / 300) * 0.05 }
+    : { x: p.x * 0.02 + 2.4 + dolly * 0.004, y: -p.y * 0.02 + 1.7, h: 6 - Math.min(1, dolly / 400), yaw: 0.12 - dolly * 0.0002 };
+  R3.draw(demo, 0, 0, screen === 'title' || screen === 'story' || screen === 'interlude' ? acc / STEP : 1);
+}
+function scrim(a: number, b: number) {
+  const u = R.ui, g = ctx.createLinearGradient(0, u.y, 0, u.y + u.h);
+  g.addColorStop(0, `rgba(5,6,14,${a})`); g.addColorStop(1, `rgba(5,4,10,${b})`);
+  ctx.fillStyle = g; ctx.fillRect(u.x, u.y, u.w, u.h);
+}
+
 function backdrop() {
+  if (R3) {
+    if ((screen === 'win' || screen === 'over') && world) { R3.draw(world, 0, 0, 1); scrim(0.45, 0.7); }
+    else { showcase(screen === 'interlude' ? levelIndex : 6, screenT); scrim(screen === 'title' ? 0.5 : 0.35, screen === 'title' ? 0.05 : 0.5);
+      if (screen === 'title') { const g = ctx.createRadialGradient(W / 2, 220, 20, W / 2, 220, 300); g.addColorStop(0, 'rgba(4,5,14,0.62)'); g.addColorStop(1, 'rgba(4,5,14,0)'); ctx.fillStyle = g; ctx.fillRect(R.ui.x, R.ui.y, R.ui.w, R.ui.h); } }
+    return;
+  }
   const g = ctx.createLinearGradient(0, 0, 0, H);
   g.addColorStop(0, '#0b1124');
   g.addColorStop(0.7, '#1b1420');
@@ -378,7 +411,7 @@ function drawTitle() {
   ctx.font = `13px ui-sans-serif, system-ui, sans-serif`;
   ctx.fillText(`Enter nebo mezerník – start  ·  M – zvuk ${isMuted() ? 'vypnutý' : 'zapnutý'}`, VIEW_W / 2, 284);
   // princ na hradbě
-  drawFigure(ctx, standing(565, H - 70, -1, screenT), BAJAJA);
+  if (!R3) drawFigure(ctx, standing(565, H - 70, -1, screenT), BAJAJA);
 }
 
 function drawStory() {
@@ -453,16 +486,16 @@ function drawPlay(dim = false) {
   const p = w.player;
   if (p.st === 'door') {
     ctx.fillStyle = `rgba(0,0,0,${Math.min(1, p.t / 70)})`;
-    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    ctx.fillRect(R.ui.x, R.ui.y, R.ui.w, R.ui.h);
   }
   if (p.st === 'dead' && p.deadT > 30) {
     ctx.fillStyle = `rgba(60,0,0,${Math.min(0.35, (p.deadT - 30) / 100)})`;
-    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    ctx.fillRect(R.ui.x, R.ui.y, R.ui.w, R.ui.h);
   }
   R.hud(w, timeLeft, text, enemyInFight(w));
   if (dim) {
     ctx.fillStyle = 'rgba(0,0,0,0.6)';
-    ctx.fillRect(0, 0, W, H);
+    ctx.fillRect(R.ui.x, R.ui.y, R.ui.w, R.ui.h);
     ctx.textAlign = 'center';
     ctx.fillStyle = '#efe6cf';
     ctx.font = `700 32px ${FONT}`;
@@ -505,8 +538,10 @@ function drawEnd(win: boolean) {
 
 function render() {
   ctx.save();
-  ctx.setTransform(view, 0, 0, view, 0, 0);
-  ctx.clearRect(0, 0, W, H);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.setTransform(view, 0, 0, view, offX * view, offY * view);
+  document.body.classList.toggle('playing', screen === 'play' && screenT > 420);
   switch (screen) {
     case 'title': drawTitle(); break;
     case 'story': drawStory(); break;
@@ -528,6 +563,7 @@ function frame(now: number) {
     requestAnimationFrame(frame);
     return;
   }
+  watch(now - last);
   acc += Math.min(250, now - last);
   last = now;
   while (acc >= STEP) {
@@ -538,6 +574,35 @@ function frame(now: number) {
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
+
+// ── 3D ──────────────────────────────────────────────────────────
+/** Když zařízení nestíhá, ubere se z efektů (2 = vše, 0 = nejúspornější). */
+function watch(dt: number) {
+  if (!R3 || screen !== 'play' || document.hidden || dt > 250 || R3.quality === 0) return;
+  samples++; if (samples < 60) return; // první vteřinu se ještě připravují shadery
+  if (dt > 23) slow++;
+  if (samples >= 240) {
+    if (slow > 70) { R3.setQuality(R3.quality - 1); localStorage.setItem('bajaja.kvalita', String(R3.quality)); samples = 0; } else samples = 60;
+    slow = 0;
+  }
+}
+async function start3D() {
+  const flat = () => { document.body.classList.add('flat'); fit(); };
+  if (params.has('2d')) return flat();
+  try {
+    const { Renderer3D } = await import('./r3d/index');
+    const saved = params.get('kvalita') ?? localStorage.getItem('bajaja.kvalita');
+    const q = saved !== null ? Math.max(0, Math.min(2, Number(saved) || 0)) : document.body.classList.contains('touch') ? 1 : 2;
+    const r = new Renderer3D(canvas, glCanvas, q);
+    R3 = r; R = r;
+    document.body.classList.add('three');
+    fit();
+  } catch (e) {
+    console.warn('3D není k dispozici, zůstává 2D kreslení.', e);
+    flat();
+  }
+}
+void start3D();
 
 // pro ladění v konzoli
 /** Ladění v konzoli: bajaja.sim(['right','up'], 30) odsimuluje 30 snímků s danými klávesami. */
@@ -556,4 +621,6 @@ function sim(keys: (keyof Input)[], frames: number): string {
   const p = w.player;
   return `${p.st} x=${Math.round(p.x)} col=${Math.floor(p.x / 64)} row=${p.row} hp=${p.hp}/${p.maxHp}`;
 }
-(window as unknown as { bajaja: unknown }).bajaja = { get world() { return world; }, startLevel, sim, render, get view() { return view; }, get camY() { return camY; }, set frozen(v: boolean) { frozen = v; } };
+(window as unknown as { bajaja: unknown }).bajaja = { get world() { return world; }, startLevel, sim, render, get R3() { return R3; }, get R() { return R; },
+  /** záběr zblízka: bajaja.shot(x, y, výška záběru, natočení) */
+  shot(x: number, y: number, h: number, yaw = 0) { frozen = true; if (R3 && world) { R3.cine = { x, y, h, yaw }; R3.draw(world, 0, 0, 1); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height); R3.cine = null; } }, get view() { return view; }, get camY() { return camY; }, set frozen(v: boolean) { frozen = v; } };

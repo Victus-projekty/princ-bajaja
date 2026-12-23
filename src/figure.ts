@@ -304,10 +304,10 @@ const ARMED = new Set(['draw', 'fight', 'fstep', 'strike', 'block', 'hurt', 'rec
 /** Stavy, ve kterých chodidla drží na zemi a přešlapují. */
 const PLANTED = new Set(['stand', 'idle', 'crouch', 'drink', 'land', 'draw', 'fight', 'strike', 'block', 'hurt', 'recoil']);
 
-interface Pt { x: number; y: number }
+export interface Pt { x: number; y: number }
 interface Foot { x: number; sx: number; sy: number; t: number; on: boolean }
 
-interface Snapshot { x: number; y: number; face: number; pose: Pose; cloth: Pt[] }
+export interface Snapshot { x: number; y: number; face: number; pose: Pose; cloth: Pt[] }
 
 /** Animační stav jedné postavy; žije jen ve vykreslování, do herní logiky nezasahuje. */
 export class Rig {
@@ -510,7 +510,7 @@ const BLADE = 44;
 /** O kolik níž na jílci drží zadní ruka. */
 const GRIP2 = 6.6;
 
-interface Joints {
+export interface Joints {
   /** bod mezi kyčlemi, zlom páteře, kořen krku */
   hip: Pt; waist: Pt; neck: Pt; head: Pt;
   hipF: Pt; hipB: Pt; shF: Pt; shB: Pt;
